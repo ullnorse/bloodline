@@ -1100,7 +1100,7 @@ function renderTerminal(fullRebuild, newEntries) {
   const nearBottom = (term.scrollHeight - term.scrollTop - term.clientHeight) < 42;
 
   if (allEntries.length === 0) {
-    if (appState.connected) {
+    if (appState.status === 'Connected') {
       term.innerHTML = `<div class="term-empty">Connected to <code>${escHtml(appState.config.port)}</code> at <strong>${appState.config.baud_rate}</strong> baud — waiting for serial data.<br/>Click <strong>Reset</strong> to reboot target, or press <code>Ctrl+B</code> for Tools.</div>`;
     } else {
       term.innerHTML = `<div class="term-empty">Select a port above and click <strong>Connect</strong> to begin.<br/>Press <code>Ctrl+B</code> anytime for Profiles, Pins, Macros, Triggers, Lua, and XMODEM.</div>`;
