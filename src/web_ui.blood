@@ -56,14 +56,24 @@ html[data-theme="light"] {
 html, body { height: 100%; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 13px; overflow: hidden; }
 .app { display: flex; flex-direction: column; height: 100vh; }
 
+/* Sleek Theme-Aware Scrollbars */
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+* { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+
 /* Base Controls */
 button, select, input, textarea {
   font-family: inherit; font-size: 12px; color: var(--fg);
   background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 6px; padding: 5px 9px; outline: none;
-  transition: border-color 0.12s, background 0.12s, color 0.12s;
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
 }
+input:focus, select:focus, textarea:focus { border-color: var(--muted); box-shadow: 0 0 0 2px var(--brand-soft); }
 button { cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; user-select: none; white-space: nowrap; }
+button:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
+.hdr-sep { width: 1px; height: 18px; background: var(--border); margin: 0 3px; }
 button:hover { border-color: var(--muted); background: var(--surface-hover); }
 button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 5px 8px; }
 button.ghost:hover { color: var(--fg); background: var(--surface-2); border-color: var(--border-subtle); }
@@ -177,11 +187,19 @@ header {
 .menu-sep { height: 1px; background: var(--border); margin: 4px 0; }
 
 /* Terminal Stream */
+.term-stage { position: relative; flex: 1; min-height: 80px; display: flex; flex-direction: column; overflow: hidden; }
 .terminal-wrap {
-  flex: 1; min-height: 80px; overflow-y: auto; padding: 10px 14px;
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px;
   font-family: var(--mono); font-size: 12.5px; line-height: 1.56;
   background: var(--bg);
 }
+.jump-live {
+  display: none; position: absolute; right: 18px; bottom: 12px; z-index: 20;
+  padding: 5px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  background: var(--surface); color: var(--fg); border: 1px solid var(--brand);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.jump-live.show { display: inline-flex; }
 .term-empty {
   color: var(--muted); padding: 48px 20px; text-align: center;
   font-family: var(--sans); font-size: 13px; line-height: 1.7;
@@ -388,8 +406,9 @@ footer strong { color: var(--fg); font-weight: 600; }
     <div class="hdr-right">
       <button id="btnReset" class="ghost" onclick="pinAction('reset')" title="ESP32 hardware DTR/RTS reset pulse">Reset</button>
       <button id="btnPlotToggle" class="ghost" onclick="togglePlotPanel()" title="Toggle live telemetry plotter">Plot <span id="plotBadge" class="badge-count" style="display:none">0</span></button>
+      <span class="hdr-sep"></span>
       <button class="ghost" onclick="addTab()" title="Open a second concurrent serial tab">+ Tab</button>
-      <button id="btnTools" class="ghost" onclick="toggleDrawer()" title="Open Workbench Tools (Ctrl+B)">Tools</button>
+      <button id="btnTools" class="ghost" onclick="toggleDrawer()" title="Open Workbench Tools (Ctrl+B)">Tools <span id="autoBadge" class="badge-count" style="display:none">Auto</span></button>
       <button id="btnTheme" class="ghost" onclick="toggleTheme()" title="Switch Dark / Light theme">Dark</button>
     </div>
   </header>
@@ -419,6 +438,7 @@ footer strong { color: var(--fg); font-weight: 600; }
           <div id="moreMenu" class="more-menu">
             <button class="menu-item" onclick="toggleSetting('timestamps')"><span>Timestamps</span><span id="mTs" class="k">ON</span></button>
             <button class="menu-item" onclick="toggleSetting('auto_scroll')"><span>Auto-scroll</span><span id="mScroll" class="k">ON</span></button>
+            <button class="menu-item" onclick="toggleListenOnly()"><span>Listen-Only (TX Lock)</span><span id="mReadOnly" class="k">OFF</span></button>
             <button class="menu-item" onclick="refreshPorts();closeMoreMenu()"><span>Refresh Ports</span><span class="k">↻</span></button>
             <div class="menu-sep"></div>
             <button class="menu-item" onclick="downloadExport('log');closeMoreMenu()"><span>Export Text Log</span><span class="k">.LOG</span></button>
@@ -430,7 +450,10 @@ footer strong { color: var(--fg); font-weight: 600; }
         </div>
       </div>
 
-      <div id="terminal" class="terminal-wrap"></div>
+      <div class="term-stage">
+        <div id="terminal" class="terminal-wrap"></div>
+        <button id="btnJumpLive" class="jump-live" onclick="jumpToBottom()">↓ Jump to live</button>
+      </div>
 
       <div id="inspectorBar" class="inspector-bar">
         <div id="insChips" class="ins-chips">Click any packet row to inspect CRCs &amp; packed integers</div>
@@ -457,7 +480,7 @@ footer strong { color: var(--fg); font-weight: 600; }
       </div>
 
       <div class="tx-bar">
-        <button id="btnTxAdv" class="ghost" onclick="toggleTxAdv()" title="Binary / Hex / Mixed TX & auto-CRC options">TXT</button>
+        <button id="btnTxAdv" class="ghost" onclick="toggleTxAdv(true)" title="Binary / Hex / Mixed TX & auto-CRC options">TXT</button>
         <div id="txAdvGroup" class="tx-adv">
           <button id="btnTxMode" class="pill-on" onclick="cycleTxMode()" title="Cycle Text / Hex / HTerm Mixed">TXT</button>
           <select id="selChecksum" onchange="setChecksum(this.value)" title="Auto-append wire checksum / CRC">
@@ -469,6 +492,7 @@ footer strong { color: var(--fg); font-weight: 600; }
             <option value="Crc16Xmodem">+XMOD16</option>
             <option value="Crc32">+CRC32</option>
           </select>
+          <button class="ghost" style="padding:3px 5px;" onclick="collapseTxAdv()" title="Reset to plain TXT">×</button>
         </div>
         <input id="txInput" class="tx-input" placeholder="Send command… (Enter, ↑/↓ history)" onkeydown="onTxKey(event)" />
         <select id="selLineEnd" onchange="setLineEnd(this.value)" title="Line ending">
@@ -477,7 +501,7 @@ footer strong { color: var(--fg); font-weight: 600; }
           <option value="Cr">+CR</option>
           <option value="CrLf">+CRLF</option>
         </select>
-        <button class="primary" onclick="sendTx()">Send</button>
+        <button id="btnSend" class="primary" onclick="sendTx()">Send</button>
       </div>
     </div>
 
@@ -673,6 +697,7 @@ let plotNormalized = true;
 let scopeHeight = 215;
 let drawerOpen = false;
 let txAdvOpen = false;
+let listenOnly = false;
 let autoSendTimer = null;
 let filterDebounce = null;
 let hoverX = null;
@@ -803,6 +828,31 @@ function toggleTxAdv(force) {
   document.getElementById('btnTxAdv').style.display = txAdvOpen ? 'none' : '';
 }
 
+async function collapseTxAdv() {
+  toggleTxAdv(false);
+  if (appState && (appState.tx_input_mode !== 'Text' || appState.tx_checksum !== 'None')) {
+    await postJson('/api/settings', { tx_input_mode: 'Text', tx_checksum: 'None' });
+    await pollNow(false);
+  }
+}
+
+function toggleListenOnly() {
+  listenOnly = !listenOnly;
+  document.getElementById('mReadOnly').textContent = listenOnly ? 'ON' : 'OFF';
+  document.getElementById('txInput').disabled = listenOnly;
+  document.getElementById('btnSend').disabled = listenOnly;
+  if (listenOnly && autoSendTimer) toggleAutoSend();
+  closeMoreMenu();
+  showToast(listenOnly ? 'Listen-only mode enabled (TX locked)' : 'Listen-only mode disabled');
+  if (appState) syncControls(appState, false);
+}
+
+function jumpToBottom() {
+  const term = document.getElementById('terminal');
+  term.scrollTop = term.scrollHeight;
+  document.getElementById('btnJumpLive').className = 'jump-live';
+}
+
 function renderTabs(st) {
   const bar = document.getElementById('tabbar');
   const show = st.tabs.length > 1;
@@ -842,20 +892,36 @@ function populatePortsSelect(ports) {
 function syncLinkFields(cfg) {
   const selPort = document.getElementById('hdrPort');
   const customPort = document.getElementById('customPort');
+  const prevCustomP = selPort.querySelector('option[data-custom="1"]');
+  if (prevCustomP) prevCustomP.remove();
   const hasOpt = Array.from(selPort.options).some(o => o.value === cfg.port);
   if (hasOpt) {
     selPort.value = cfg.port;
     customPort.value = '';
-  } else {
-    customPort.value = cfg.port || '';
+  } else if (cfg.port) {
+    const opt = document.createElement('option');
+    opt.value = cfg.port;
+    opt.textContent = cfg.port;
+    opt.dataset.custom = '1';
+    selPort.insertBefore(opt, selPort.firstChild);
+    selPort.value = cfg.port;
+    customPort.value = cfg.port;
   }
 
   const selBaud = document.getElementById('hdrBaud');
   const customBaud = document.getElementById('customBaud');
+  const prevCustomB = selBaud.querySelector('option[data-custom="1"]');
+  if (prevCustomB) prevCustomB.remove();
   if (STD_BAUDS.has(cfg.baud_rate)) {
     selBaud.value = String(cfg.baud_rate);
     customBaud.value = '';
-  } else {
+  } else if (cfg.baud_rate > 0) {
+    const opt = document.createElement('option');
+    opt.value = String(cfg.baud_rate);
+    opt.textContent = String(cfg.baud_rate);
+    opt.dataset.custom = '1';
+    selBaud.insertBefore(opt, selBaud.firstChild);
+    selBaud.value = String(cfg.baud_rate);
     customBaud.value = String(cfg.baud_rate);
   }
   document.getElementById('selData').value = cfg.data_bits;
@@ -893,6 +959,8 @@ function syncControls(st, forceLinkSync) {
   const active = st.status === 'Connected' || st.status === 'Reconnecting';
   btnConn.textContent = active ? 'Disconnect' : 'Connect';
   btnConn.className = active ? 'danger' : 'ok';
+  document.getElementById('btnReset').disabled = !active || listenOnly;
+  document.getElementById('autoBadge').style.display = autoSendTimer ? '' : 'none';
 
   // Profiles
   const selProf = document.getElementById('selProfile');
@@ -1001,8 +1069,9 @@ function syncControls(st, forceLinkSync) {
   const par = { None:'N', Odd:'O', Even:'E' }[st.config.parity] || 'N';
   const sBits = { One:'1', Two:'2' }[st.config.stop_bits] || '1';
   const frmExtra = st.frame_mode !== 'Line' ? ` · ${st.frame_mode}` : '';
+  const roExtra = listenOnly ? ' · READ-ONLY' : '';
   document.getElementById('footerLeft').textContent =
-    `${st.status} · ${st.config.port} · ${st.config.baud_rate} ${dBits}-${par}-${sBits}${frmExtra}`;
+    `${st.status} · ${st.config.port} · ${st.config.baud_rate} ${dBits}-${par}-${sBits}${frmExtra}${roExtra}`;
   const errBit = st.error_frames > 0 ? ` · <span style="color:var(--err)">Err ${st.error_frames}</span>` : '';
   const fRight = document.getElementById('footerRight');
   fRight.title = `TX ${fmtBytes(st.tx_bps)}/s | RX ${fmtBytes(st.rx_bps)}/s | Δ ${st.avg_delta_ms}ms (max ${st.max_delta_ms}ms)`;
@@ -1194,6 +1263,12 @@ function drawScope() {
   window.addEventListener('mouseup', () => { if (dragging) { dragging = false; splitter.classList.remove('dragging'); } });
 })();
 
+document.getElementById('terminal').addEventListener('scroll', () => {
+  const t = document.getElementById('terminal');
+  const away = (t.scrollHeight - t.scrollTop - t.clientHeight) > 64;
+  document.getElementById('btnJumpLive').className = 'jump-live' + (away ? ' show' : '');
+});
+
 document.getElementById('scope').addEventListener('mousemove', e => { hoverX = e.clientX - e.target.getBoundingClientRect().left; drawScope(); });
 document.getElementById('scope').addEventListener('mouseleave', () => { hoverX = null; document.getElementById('scopeReadout').textContent = '60fps canvas'; drawScope(); });
 
@@ -1207,6 +1282,7 @@ async function pollNow(fullReset) {
       lastTab = st.active_tab;
       linkDirty = false;
       plotUserOverride = null;
+      document.getElementById('filterInput').value = st.filter_query || '';
       closeInspector();
     }
     const renderKey = `${st.active_tab}|${st.view_mode}|${st.timestamps}|${st.filter_query}|${st.filter_regex}`;
@@ -1305,6 +1381,7 @@ async function toggleConnect() {
   if (!appState) return;
   const active = appState.status === 'Connected' || appState.status === 'Reconnecting';
   if (active) {
+    if (autoSendTimer) toggleAutoSend();
     await postJson('/api/disconnect', {});
     linkDirty = false;
     await pollNow(true);
@@ -1333,6 +1410,8 @@ async function cycleTxMode() {
 async function setChecksum(tx_checksum) { await postJson('/api/settings', { tx_checksum }); await pollNow(false); }
 
 async function sendTx() {
+  if (listenOnly) { showToast('Listen-only mode is active (TX locked)', true); return; }
+  if (appState && appState.status !== 'Connected') { showToast('Not connected — click Connect first', true); return; }
   const inp = document.getElementById('txInput');
   const val = inp.value;
   if (val && txHistory[txHistory.length - 1] !== val) txHistory.push(val);
@@ -1368,8 +1447,17 @@ async function addMacro() {
   showToast(`Added macro "${name}"`);
 }
 async function deleteMacro(index) { await postJson('/api/macros', { action: 'delete', index }); await pollNow(false); }
-async function fireMacro(index) { await postJson('/api/macro', { index }); await pollNow(false); }
-async function pinAction(action) { await postJson('/api/pins', { action }); await pollNow(false); }
+async function fireMacro(index) {
+  if (listenOnly) { showToast('Listen-only mode is active (TX locked)', true); return; }
+  await postJson('/api/macro', { index }); await pollNow(false);
+}
+async function pinAction(action) {
+  if (listenOnly) { showToast('Listen-only mode is active', true); return; }
+  await postJson('/api/pins', { action });
+  if (action === 'reset') showToast('Sent ESP32 reset pulse');
+  else if (action === 'break') showToast('Sent UART BREAK (250ms)');
+  await pollNow(false);
+}
 async function clearTarget(target) {
   await postJson('/api/clear', { target });
   if (target === 'log') { allEntries = []; lastSeq = 0; closeInspector(); }
@@ -1441,13 +1529,17 @@ async function runXmodem() {
 
 function toggleAutoSend() {
   const btn = document.getElementById('btnAutoSend');
-  if (autoSendTimer) { clearInterval(autoSendTimer); autoSendTimer = null; btn.textContent = 'Start'; btn.className = ''; }
-  else {
+  if (autoSendTimer) {
+    clearInterval(autoSendTimer); autoSendTimer = null; btn.textContent = 'Start'; btn.className = '';
+    document.getElementById('autoBadge').style.display = 'none';
+  } else {
+    if (listenOnly) { showToast('Disable Listen-Only to use Auto-Send', true); return; }
     const ms = Math.max(100, parseInt(document.getElementById('autoMs').value, 10) || 1000);
     autoSendTimer = setInterval(() => {
       postJson('/api/send', { payload: document.getElementById('txInput').value || 'status', tx_mode: appState ? appState.tx_input_mode : 'Text', line_ending: document.getElementById('selLineEnd').value, checksum: document.getElementById('selChecksum').value });
     }, ms);
     btn.textContent = 'Stop'; btn.className = 'danger';
+    document.getElementById('autoBadge').style.display = '';
   }
 }
 

@@ -19,10 +19,13 @@ It succeeds [`rustcom`](https://github.com/ullnorse/rustcom) and keeps full comp
 
 ## Features
 
+- **Calm day-to-day workflow, deep workbench on demand**
+  - Clean default console with inline port/baud controls, live filter, and auto-hiding oscilloscope and tab bar; press `Ctrl+B` (Web) or `F3` (TUI) to slide open the full `Tools` drawer (Profiles, Framing, Pins/LEDs, Macros, Triggers, Lua 5.1, XMODEM).
+  - Listen-only (TX lock) mode for safely monitoring a live production bus.
 - **Serial & network transports**
   - POSIX `termios` UART ports (`/dev/ttyACM*`, `/dev/ttyUSB*`, `/dev/ttyS*`, `/dev/pts/*`) with Linux `termios2`/`BOTHER` custom baud rates and macOS `IOSSIOSPEED`.
   - Raw TCP serial bridges (`tcp://host:port` for `ser2net`, ESP-Link, QEMU UART).
-  - Linux sysfs USB port discovery (`VID:PID`, manufacturer, product, serial number, driver) plus `/dev/serial/by-id` and `/dev/serial/by-path` identity tracking so auto-reconnect follows a board even if it re-enumerates to a new `/dev/ttyACM*` number.
+  - Linux sysfs USB port discovery (`VID:PID`, manufacturer/vendor resolution, product, serial number, driver) plus `/dev/serial/by-id` and `/dev/serial/by-path` identity tracking so auto-reconnect follows a board even if it re-enumerates to a new `/dev/ttyACM*` number.
   - Built-in virtual devices (`sim://esp32-telemetry`, `sim://uboot-xmodem`, `sim://cobs-sensor`, `sim://loopback`) for testing without physical hardware.
 - **Multi-session workspace & protocol inspection**
   - Multi-tab sessions with background polling and unread counters.
@@ -133,6 +136,7 @@ Available host functions inside Lua scripts:
 
 | Function | Description |
 |---|---|
+| `drain()` | Flush stale unread RX bytes before sending a command |
 | `send(bytes)` / `send_line(str)` | Write raw bytes or a line terminated with `\n` |
 | `send_hex(hex_str)` / `send_mixed(expr)` | Write parsed hex or mixed ASCII/hex bytes |
 | `expect(pattern, timeout_ms)` | Wait for regex/substring match; returns `(matched, line)` |
@@ -184,8 +188,8 @@ WORKBENCH OPTIONS:
 ### Web Workbench — Lua 5.1 Automation & U-Boot XMODEM-CRC Flash
 ![Lua 5.1 Automation & XMODEM-CRC](screenshots/web_lua_xmodem.png)
 
-### Web Workbench — Light Theme, 16-Byte Hex Dump & Triggers
-![Light Theme, Hex Dump & Triggers](screenshots/web_light_hexdump.png)
+### Web Workbench — Light Theme, 16-Byte Hex Dump & Link Tools Drawer
+![Light Theme, Hex Dump & Link Drawer](screenshots/web_light_hexdump.png)
 
 ### Native Blood TUI (`pkg/tui` + Braille Oscilloscope & Sparklines)
 ![Native Blood TUI](screenshots/tui_dark.png)
@@ -195,7 +199,7 @@ WORKBENCH OPTIONS:
 ```bash
 blood check --all-errors   # Type, ownership, and effect check
 blood lint                 # Static linter (0 findings)
-blood test                 # 27 tests (verify properties, FSM model check, PTY, TCP, TUI, HTTP)
+blood test                 # 28 tests (verify properties, FSM model check, PTY, TCP, TUI, HTTP)
 blood build bloodline.main -o ./bloodline
 # or:
 just ci

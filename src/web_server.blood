@@ -211,6 +211,9 @@ pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSess
     fn connect_with(cfg: SerialConfig) -> bool {
         Shared.with_mutex(store, { mut ws =>
             let i = ws.active
+            if ws.tabs[i].cfg.serial.port != cfg.port {
+                ws.tabs[i].plotter.clear()
+            }
             ws.tabs[i].cfg.serial = cfg.clone()
             ws.tabs[i].connect()
         })
@@ -471,6 +474,7 @@ pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSess
                 if ws.tabs[i].status is .Connected || ws.tabs[i].status is .Reconnecting {
                     ws.tabs[i].disconnect()
                 }
+                ws.tabs[i].plotter.clear()
                 ws.tabs[i].apply_profile(prof)
             }
         })

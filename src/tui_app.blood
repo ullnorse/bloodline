@@ -519,6 +519,9 @@ pub fn tui_handle_event(mut st: TuiState, ev: terminal.Event) -> tui.Action need
             if code == terminal.KEY_F1 + 9 { return tui_handle_msg(mut st, .Quit) }
             if code == terminal.KEY_PAGE_UP { return tui_handle_msg(mut st, .ScrollUp) }
             if code == terminal.KEY_PAGE_DOWN { return tui_handle_msg(mut st, .ScrollDown) }
+            if code == terminal.KEY_END && !st.filter_focused && st.scroll_from_bottom > 0 {
+                return tui_handle_msg(mut st, .ScrollBottom)
+            }
 
             if st.show_help {
                 return .None
@@ -751,7 +754,8 @@ priv fn draw_log_pane(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
     let start_idx = if end_idx > visible_lines { end_idx - visible_lines } else { 0 }
 
     let pause_tag = if st.session.paused { " [PAUSED]" } else { "" }
-    let title = " SERIAL STREAM (${total} lines · ${st.session.cfg.view_mode.label()})${pause_tag} "
+    let scroll_tag = if st.scroll_from_bottom > 0 { " [↑${st.scroll_from_bottom} · End]" } else { "" }
+    let title = " SERIAL STREAM (${total} lines · ${st.session.cfg.view_mode.label()})${pause_tag}${scroll_tag} "
 
     v.col(tui.Box {
         width: .Fill,
@@ -764,7 +768,7 @@ priv fn draw_log_pane(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
         v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
             v.text(title, .{ foreground: pal.fg, bold: true })
             v.row(tui.Box { gap: 1 }) { mut v =>
-                chip_btn(mut v, "log_flt", "Filter[^F]", .ToggleFilterBar, pal.dim, pal.panel_alt, false)
+                chip_btn(mut v, "log_flt", "Filter[^F]", .ToggleFilterBar, if st.show_filter_bar { pal.bg } else { pal.dim }, if st.show_filter_bar { pal.ch1 } else { pal.panel_alt }, st.show_filter_bar)
                 chip_btn(mut v, "log_ts", if st.session.cfg.timestamps { "TS:ON" } else { "TS:OFF" }, .ToggleTimestamps, pal.dim, pal.panel_alt, false)
                 chip_btn(mut v, "log_pause", if st.session.paused { "Resume" } else { "Pause" }, .TogglePause, if st.session.paused { pal.warn } else { pal.dim }, pal.panel_alt, false)
                 chip_btn(mut v, "log_clr", "Clear", .ClearLog, pal.dim, pal.panel_alt, false)
