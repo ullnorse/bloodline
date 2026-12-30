@@ -1,6 +1,6 @@
 namespace bloodline
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 
 /// Launch mode selected via CLI flags.
 @derive(Copy, Eq, Show)
@@ -11,6 +11,7 @@ pub enum RunMode {
     Script
     Xmodem
     ListPorts
+    Upgrade
     Help
     Version
 }
@@ -41,6 +42,8 @@ pub struct CliOptions {
     pub xmodem_1k: bool = false
     pub max_lines: Option<u64> = .None
     pub auto_connect: bool = false
+    pub upgrade_check_only: bool = false
+    pub upgrade_force: bool = false
 }
 
 @derive(Eq, Show)
@@ -64,6 +67,7 @@ pub fn cli_help_text() -> str {
       --eval <LUA>                        Run inline Lua 5.1 serial automation code
       --xmodem <FILE> [--xmodem-1k]       Send binary file via XMODEM-CRC (128B) or XMODEM-1K (1024B)
       --list                              List USB/UART ports (with by-id topology) & virtual simulators
+      --upgrade [--check] [--force]       Self-upgrade binary from GitHub Releases (SHA-256 verified)
       --sim [esp32|uboot|loopback|cobs]   Quick-connect to a built-in virtual hardware device
 
     SERIAL OPTIONS (compatible with rustcom):
@@ -129,6 +133,19 @@ pub fn parse_cli_args(args: [str]) -> CliOptions fails { CliError } {
             i += 1
         } else if a == "--list" || a == "-l" {
             opts.mode = .ListPorts
+            i += 1
+        } else if a == "--upgrade" || a == "upgrade" {
+            opts.mode = .Upgrade
+            i += 1
+        } else if a == "--check-upgrade" {
+            opts.mode = .Upgrade
+            opts.upgrade_check_only = true
+            i += 1
+        } else if a == "--check" {
+            opts.upgrade_check_only = true
+            i += 1
+        } else if a == "--force" {
+            opts.upgrade_force = true
             i += 1
         } else if a == "--connect" {
             opts.auto_connect = true

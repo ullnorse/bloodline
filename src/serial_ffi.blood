@@ -54,6 +54,22 @@ pub extern service SerialSys {
         listen_fd: i32,
         timeout_ms: u32,
     ) -> i32 = "bloodline_serial_tcp_accept"
+
+    fn self_exe_path_raw(
+        @ptr mut out_buf: [u8],
+        cap: u64,
+    ) -> i32 = "bloodline_serial_self_exe_path"
+
+    fn platform_id_raw(
+        @ptr mut out_buf: [u8],
+        cap: u64,
+    ) -> i32 = "bloodline_serial_platform_id"
+
+    fn atomic_install_raw(
+        target_path: std.ffi.CStr,
+        @ptr data: [u8],
+        len: u64,
+    ) -> i32 = "bloodline_serial_atomic_install"
 }
 
 pub fn errno_message(code: i32) -> str {
@@ -278,4 +294,46 @@ priv fn posix_tcp_accept(listen_fd: i32, timeout_ms: u32) -> i32 needs { SerialS
         fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
     }
     cfd
+}
+
+/// Resolves the canonical filesystem path of the running `bloodline` executable.
+pub fn posix_self_exe_path() -> str needs { SerialSys } fails { SerialError } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let rc = SerialSys.self_exe_path_raw(mut buf.items.slice_mut(0, 4096), 4096)
+    if rc < 0 {
+        let err = 0 - rc
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    buf.truncate(rc.to_u64())
+    try { std.text.from_utf8(buf)? } catch {
+        std.Malformed { .. } => fail SerialError.IoFailed { errno: 22, detail: "non-UTF8 executable path" }
+    }
+}
+
+/// Returns the release asset platform identifier (e.g. `linux-x86_64`, `macos-arm64`).
+pub fn posix_platform_id() -> str needs { SerialSys } {
+    let buf = Vec.filled<u8>(64, 0)
+    let rc = SerialSys.platform_id_raw(mut buf.items.slice_mut(0, 64), 64)
+    if rc <= 0 {
+        return "unknown"
+    }
+    buf.truncate(rc.to_u64())
+    std.text.from_utf8(buf) ?? "unknown"
+}
+
+/// Atomically installs a new executable binary over `target_path` with mode `0755`.
+pub fn posix_atomic_install(target_path: str, data: [u8]) needs { SerialSys } fails { SerialError } {
+    if target_path.is_empty() || data.len() == 0 {
+        fail SerialError.InvalidConfig { detail: "empty target path or binary payload" }
+    }
+    let rc: i32 = provide { std.mem.Arena } {
+        let cpath = try { std.ffi.CStr.from_str(target_path)? } catch {
+            std.Malformed { .. } => fail SerialError.InvalidConfig { detail: "target path contains NUL byte" }
+        }
+        SerialSys.atomic_install_raw(cpath, data, data.len())
+    }
+    if rc < 0 {
+        let err = 0 - rc
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
 }

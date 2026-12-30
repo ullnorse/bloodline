@@ -63,6 +63,15 @@ It succeeds [`rustcom`](https://github.com/ullnorse/rustcom) and keeps full comp
 - Clang 16+ (Ubuntu/Debian: `sudo apt install clang`; macOS: Xcode Command Line Tools)
 - [`just`](https://github.com/casey/just) (optional)
 
+### Upgrade
+
+Once installed, BloodLine can self-upgrade in-place from GitHub Releases (native HTTPS/TLS + SHA-256 verification + atomic replace):
+
+```bash
+bloodline --upgrade --check   # Check if a newer release is available
+bloodline --upgrade           # Download, verify SHA-256, and replace binary atomically
+```
+
 ### Build from source
 
 ```bash
@@ -159,6 +168,7 @@ MODES:
   --eval <LUA>                        Run inline Lua 5.1 automation code
   --xmodem <FILE> [--xmodem-1k]       Send file via XMODEM-CRC / XMODEM-1K
   --list                              List discovered physical and virtual ports
+  --upgrade [--check] [--force]       Self-upgrade binary from GitHub Releases (SHA-256 verified)
   --sim [esp32|uboot|loopback|cobs]   Connect to a built-in virtual device
 
 SERIAL OPTIONS (compatible with rustcom):
@@ -199,7 +209,7 @@ WORKBENCH OPTIONS:
 ```bash
 blood check --all-errors   # Type, ownership, and effect check
 blood lint                 # Static linter (0 findings)
-blood test                 # 28 tests (verify properties, FSM model check, PTY, TCP, TUI, HTTP)
+blood test                 # 32 tests (verify properties, FSM model check, PTY, TCP, TUI, HTTP, upgrade)
 blood build bloodline.main -o ./bloodline
 # or:
 just ci

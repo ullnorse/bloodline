@@ -1,0 +1,321 @@
+namespace bloodline
+
+pub const RELEASE_REPO: str = "ullnorse/bloodline"
+pub const MAX_UPGRADE_BYTES: u64 = 33_554_432 // 32 MiB safety ceiling
+
+@derive(Eq, Show)
+pub struct UpgradeError {
+    pub message: str
+}
+
+/// Minimal subset of GitHub's `/releases/latest` JSON payload needed for self-upgrades.
+@derive(std.Json)
+pub struct GithubAsset {
+    pub name: str = ""
+    pub browser_download_url: str = ""
+}
+
+@derive(std.Json)
+pub struct GithubRelease {
+    pub tag_name: str = ""
+    pub html_url: str = ""
+    pub assets: Vec<GithubAsset>
+}
+
+/// Resolved release download plan for the current OS/architecture.
+@derive(Eq, Show)
+pub struct ReleasePlan {
+    pub version: str
+    pub tag_name: str
+    pub release_url: str
+    pub asset_name: str
+    pub asset_url: str
+    pub checksums_url: str
+}
+
+/// Parses a `major.minor.patch` semantic version (optionally prefixed with `v`/`V` or suffixed with `-pre`).
+pub fn parse_semver(raw: str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim()
+    let core: view str = if trimmed.starts_with("v") || trimmed.starts_with("V") {
+        trimmed[1..]
+    } else {
+        trimmed[0..]
+    }
+    let clean: view str = match try core.find("-") {
+        .Ok(dash) => core[0..dash]
+        .Err(_) => core
+    }
+    let parts = clean.to_owned().split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    let maj = std.num.parse_u64(parts[0]) ?? return .None
+    let min = std.num.parse_u64(parts[1]) ?? return .None
+    let pat = std.num.parse_u64(parts[2]) ?? return .None
+    .Some((maj, min, pat))
+}
+
+/// Returns `true` iff `candidate` is strictly newer than `current` under SemVer.
+pub fn is_newer_version(current: str, candidate: str) -> bool {
+    let .Some((c_maj, c_min, c_pat)) = parse_semver(current) else {
+        return false
+    }
+    let .Some((n_maj, n_min, n_pat)) = parse_semver(candidate) else {
+        return false
+    }
+    if n_maj != c_maj { return n_maj > c_maj }
+    if n_min != c_min { return n_min > c_min }
+    n_pat > c_pat
+}
+
+/// Computes lowercase 64-character hexadecimal SHA-256 digest using Blood's native `std.crypto.sha256`.
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    let hex_chars = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(64)
+    for b in digest {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 0x0F).to_u64()
+        out.push_byte(hex_chars.byte(hi))
+        out.push_byte(hex_chars.byte(lo))
+    }
+    out.to_str() ?? ""
+}
+
+/// Parses a `SHA256SUMS.txt` manifest (`<64-hex>  <filename>` or `<64-hex> *<filename>`) for `asset_name`.
+pub fn parse_sha256sums(manifest: str, asset_name: str) -> Option<str> {
+    let lines = manifest.split("\n")
+    for raw_line in lines {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let sp_idx = match try line.find(" ") {
+            .Ok(i) => i
+            .Err(_) => match try line.find("\t") {
+                .Ok(i) => i
+                .Err(_) => continue
+            }
+        }
+        let hash = std.text.ascii_lower_str(line[0..sp_idx].trim())
+        if hash.len() != 64 {
+            continue
+        }
+        let rest = line[sp_idx..].trim()
+        let no_star: str = if rest.starts_with("*") {
+            rest[1..].trim()
+        } else {
+            rest
+        }
+        let fname: str = if no_star.starts_with("./") {
+            no_star[2..].trim()
+        } else {
+            no_star
+        }
+        if fname == asset_name {
+            return .Some(hash)
+        }
+    }
+    .None
+}
+
+priv fn release_version_str(tag: str) -> str {
+    let t = tag.trim()
+    if t.starts_with("v") || t.starts_with("V") {
+        t[1..].clone()
+    } else {
+        t
+    }
+}
+
+/// Queries GitHub Releases API over `http.Client` and builds a `ReleasePlan` for `platform`.
+pub fn check_latest_release(repo: str, platform: str) -> ReleasePlan needs { http.Client } fails { UpgradeError } {
+    if platform.is_empty() || platform == "unknown" {
+        fail UpgradeError { message: "unsupported OS/architecture for prebuilt release binaries" }
+    }
+    let api_url = "https://api.github.com/repos/${repo}/releases/latest"
+    let opts = http.RequestOptions {
+        headers: [("Accept", "application/vnd.github+json")],
+        max_response_bytes: .Some(2_097_152),
+    }
+    let resp = try { http.Client.get(api_url, opts)? } catch {
+        e => fail UpgradeError { message: "failed to query GitHub Releases (${api_url}): $e" }
+    }
+    if resp.status == 404 {
+        fail UpgradeError { message: "no published GitHub Releases found yet for ${repo}" }
+    }
+    if resp.status != 200 {
+        fail UpgradeError { message: "GitHub Releases API returned HTTP ${resp.status}" }
+    }
+
+    let body_txt = try { std.text.from_utf8(resp.body)? } catch {
+        std.Malformed { .. } => fail UpgradeError { message: "GitHub Releases response is not valid UTF-8" }
+    }
+    let rel = try { std.json.decode<GithubRelease>(body_txt)? } catch {
+        std.json.Bad { .. } => fail UpgradeError { message: "failed to parse GitHub Releases JSON" }
+    }
+    if rel.tag_name.is_empty() {
+        fail UpgradeError { message: "latest GitHub Release has empty tag_name" }
+    }
+
+    let want_asset = "bloodline-${platform}"
+    let asset_url = ""
+    let checksums_url = ""
+    for a in rel.assets {
+        if a.name == want_asset {
+            asset_url = a.browser_download_url.clone()
+        } else if a.name == "SHA256SUMS.txt" {
+            checksums_url = a.browser_download_url.clone()
+        }
+    }
+    if asset_url.is_empty() {
+        fail UpgradeError { message: "release ${rel.tag_name} does not contain prebuilt asset '${want_asset}'" }
+    }
+    if checksums_url.is_empty() {
+        fail UpgradeError { message: "release ${rel.tag_name} is missing SHA256SUMS.txt; refusing unverified upgrade" }
+    }
+
+    ReleasePlan {
+        version: release_version_str(rel.tag_name),
+        tag_name: rel.tag_name.clone(),
+        release_url: rel.html_url.clone(),
+        asset_name: want_asset,
+        asset_url,
+        checksums_url,
+    }
+}
+
+/// Downloads the release binary and verifies its SHA-256 digest against `SHA256SUMS.txt`.
+pub fn download_and_verify_release(plan: ReleasePlan) -> Vec<u8> needs { http.Client } fails { UpgradeError } {
+    let sum_opts = http.RequestOptions {
+        max_response_bytes: .Some(262_144),
+    }
+    let sum_resp = try { http.Client.get(plan.checksums_url, sum_opts)? } catch {
+        e => fail UpgradeError { message: "failed to download SHA256SUMS.txt: $e" }
+    }
+    if sum_resp.status != 200 {
+        fail UpgradeError { message: "SHA256SUMS.txt download returned HTTP ${sum_resp.status}" }
+    }
+    let sum_txt = try { std.text.from_utf8(sum_resp.body)? } catch {
+        std.Malformed { .. } => fail UpgradeError { message: "SHA256SUMS.txt is not valid UTF-8" }
+    }
+    let .Some(expected_sha) = parse_sha256sums(sum_txt, plan.asset_name) else {
+        fail UpgradeError { message: "SHA256SUMS.txt has no entry for '${plan.asset_name}'" }
+    }
+
+    let bin_opts = http.RequestOptions {
+        max_response_bytes: .Some(MAX_UPGRADE_BYTES),
+    }
+    let bin_resp = try { http.Client.get(plan.asset_url, bin_opts)? } catch {
+        e => fail UpgradeError { message: "failed to download ${plan.asset_name}: $e" }
+    }
+    if bin_resp.status != 200 {
+        fail UpgradeError { message: "binary download returned HTTP ${bin_resp.status}" }
+    }
+    if bin_resp.body.len() < 64 {
+        fail UpgradeError { message: "downloaded binary is unexpectedly small (${bin_resp.body.len()} bytes)" }
+    }
+
+    let actual_sha = sha256_hex(bin_resp.body.view_of())
+    if actual_sha != expected_sha {
+        fail UpgradeError {
+            message: "SHA-256 mismatch for ${plan.asset_name}! expected ${expected_sha}, got ${actual_sha}",
+        }
+    }
+    bin_resp.body
+}
+
+priv fn write_upgrade_out(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodline: stdout write error")
+    }
+}
+
+/// Options controlling `bloodline --upgrade`.
+@derive(Copy, Eq, Show)
+pub struct UpgradeOptions {
+    pub check_only: bool = false
+    pub force: bool = false
+}
+
+/// Runs `bloodline --upgrade` (or `--upgrade --check` / `--upgrade --force`) over native HTTPS/TLS.
+pub fn run_upgrade_cli(opts: UpgradeOptions) -> u8 needs {
+    SerialSys,
+    std.sys.Stdio,
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Clock,
+    std.sys.Poll,
+    std.sys.Random,
+    std.sys.TlsRoots,
+} {
+    let check_only = opts.check_only
+    let force = opts.force
+    let platform = posix_platform_id()
+    let exe_path = try { posix_self_exe_path()? } catch {
+        e => {
+            std.sys.Stdio.eprintln("bloodline upgrade: cannot locate running executable: $e")
+            return 1
+        }
+    }
+
+    write_upgrade_out("bloodline ${VERSION} (${platform}) — checking ${RELEASE_REPO}...\n")
+
+    provide {
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig.default()),
+        http.Client.Redirects(http.RedirectConfig {}),
+        http.Client.DefaultHeader("User-Agent", "bloodline/${VERSION}"),
+    } {
+        let plan = try { check_latest_release(RELEASE_REPO, platform)? } catch {
+            UpgradeError { message } => {
+                std.sys.Stdio.eprintln("bloodline upgrade: ${message}")
+                return 1
+            }
+        }
+
+        let newer = is_newer_version(VERSION, plan.version)
+        if !newer && !force {
+            write_upgrade_out("Already up to date (current: v${VERSION}, latest: ${plan.tag_name}).\n")
+            return 0
+        }
+
+        if check_only {
+            write_upgrade_out("Update available: v${VERSION} -> ${plan.tag_name} (${plan.asset_name})\n")
+            if !plan.release_url.is_empty() {
+                write_upgrade_out("Release notes: ${plan.release_url}\n")
+            }
+            write_upgrade_out("Run 'bloodline --upgrade' to install.\n")
+            return 0
+        }
+
+        write_upgrade_out("Downloading ${plan.asset_name} (${plan.tag_name}) and verifying SHA-256...\n")
+        let bin = try { download_and_verify_release(plan)? } catch {
+            UpgradeError { message } => {
+                std.sys.Stdio.eprintln("bloodline upgrade: ${message}")
+                return 1
+            }
+        }
+
+        write_upgrade_out("SHA-256 verified (${bin.len()} bytes). Installing atomically to ${exe_path}...\n")
+        let install_res = try { posix_atomic_install(exe_path, bin.view_of())?; "" } catch {
+            SerialError.IoFailed { errno, detail } => {
+                if errno == 13 || errno == 1 {
+                    "permission denied writing ${exe_path} (try running with sudo or install in ~/.local/bin)"
+                } else {
+                    detail
+                }
+            }
+            e => "$e"
+        }
+        if !install_res.is_empty() {
+            std.sys.Stdio.eprintln("bloodline upgrade: ${install_res}")
+            return 1
+        }
+
+        write_upgrade_out("Upgraded bloodline: v${VERSION} -> ${plan.tag_name}\n")
+        0
+    }
+}

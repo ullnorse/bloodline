@@ -1,0 +1,99 @@
+namespace bloodline
+
+test "upgrade: semver parsing and version ordering" {
+    assert parse_semver("0.2.1") == .Some((0, 2, 1))
+    assert parse_semver("v1.4.0-rc1") == .Some((1, 4, 0))
+    assert parse_semver("bad") == .None
+
+    assert is_newer_version("0.2.0", "v0.2.1")
+    assert is_newer_version("0.2.9", "0.10.0")
+    assert is_newer_version("0.9.9", "1.0.0")
+    assert !is_newer_version("0.2.1", "v0.2.1")
+    assert !is_newer_version("0.3.0", "v0.2.9")
+}
+
+test "upgrade: SHA-256 digest and SHA256SUMS.txt manifest parsing" {
+    // NIST SHA-256 test vector for "abc"
+    let abc = std.bytes.of_str("abc")
+    assert sha256_hex(abc.view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    let manifest = """
+    ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  bloodline-linux-x86_64
+    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *./bloodline-macos-arm64
+    """
+    assert parse_sha256sums(manifest, "bloodline-linux-x86_64") == .Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert parse_sha256sums(manifest, "bloodline-macos-arm64") == .Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert parse_sha256sums(manifest, "bloodline-windows-x86_64") == .None
+}
+
+test "upgrade: offline http.Client.Stub verifies valid release and rejects tampered binary" {
+    let good_bin = Vec.filled<u8>(128, 0x7F)
+    let good_sha = sha256_hex(good_bin.view_of())
+    let sums_txt = "${good_sha}  bloodline-linux-x86_64\n"
+
+    let release_json = "{\"tag_name\":\"v0.3.0\",\"html_url\":\"https://github.com/ullnorse/bloodline/releases/tag/v0.3.0\",\"assets\":[{\"name\":\"bloodline-linux-x86_64\",\"browser_download_url\":\"https://downloads.example/bloodline-linux-x86_64\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://downloads.example/SHA256SUMS.txt\"}]}"
+
+    let stub_ok = http.ClientStubConfig {
+        routes: [
+            http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/repos/ullnorse/bloodline/releases/latest" }, 200, release_json),
+            http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/SHA256SUMS.txt" }, 200, sums_txt),
+            http.StubRoute.ok(.Get, http.StubMatch.Exact { path: "/bloodline-linux-x86_64" }, 200, http.ClientHeaders.new(), good_bin.clone()),
+        ],
+    }
+
+    provide { http.Client.Stub(move stub_ok) } {
+        let plan = check_latest_release("ullnorse/bloodline", "linux-x86_64")?
+        assert plan.version == "0.3.0"
+        assert is_newer_version("0.2.1", plan.version)
+        let downloaded = download_and_verify_release(plan)?
+        assert downloaded == good_bin
+    }
+
+    // Tampered binary (single flipped bit) MUST be rejected by SHA-256 check!
+    let bad_bin = good_bin.clone()
+    bad_bin[10] = bad_bin[10] ^ 0x01
+    let stub_bad = http.ClientStubConfig {
+        routes: [
+            http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/repos/ullnorse/bloodline/releases/latest" }, 200, release_json),
+            http.StubRoute.text(.Get, http.StubMatch.Exact { path: "/SHA256SUMS.txt" }, 200, sums_txt),
+            http.StubRoute.ok(.Get, http.StubMatch.Exact { path: "/bloodline-linux-x86_64" }, 200, http.ClientHeaders.new(), bad_bin),
+        ],
+    }
+
+    provide { http.Client.Stub(move stub_bad) } {
+        let plan = check_latest_release("ullnorse/bloodline", "linux-x86_64")?
+        let rejected = try {
+            let _ = download_and_verify_release(plan)?
+            false
+        } catch {
+            UpgradeError { message } => message.contains("SHA-256 mismatch")
+        }
+        assert rejected
+    }
+}
+
+test "upgrade: CLI flags and POSIX platform/exe/atomic-install helpers" {
+    let o1 = parse_cli_args(["--upgrade", "--check"])?
+    assert o1.mode == .Upgrade
+    assert o1.upgrade_check_only
+    assert !o1.upgrade_force
+
+    let o2 = parse_cli_args(["upgrade", "--force"])?
+    assert o2.mode == .Upgrade
+    assert o2.upgrade_force
+
+    provide { std.sys.Host, SerialSys } {
+        let plat = posix_platform_id()
+        assert plat != "unknown"
+        let exe = posix_self_exe_path()?
+        assert !exe.is_empty()
+
+        // Verify atomic binary install replaces file contents cleanly
+        let tmp_target = "/tmp/bloodline_atomic_install_test.bin"
+        let payload = std.bytes.of_str("#!/bin/sh\necho bloodline-test\n")
+        posix_atomic_install(tmp_target, payload.view_of())?
+        let read_back = std.sys.Fs.read(tmp_target)?
+        assert read_back == payload
+        std.sys.Fs.remove(tmp_target) ?? ()
+    }
+}

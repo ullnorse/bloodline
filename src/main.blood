@@ -38,6 +38,12 @@ pub fn main() -> u8 {
             .ListPorts => {
                 return run_list_ports()
             }
+            .Upgrade => {
+                return run_upgrade_cli(UpgradeOptions {
+                    check_only: opts.upgrade_check_only,
+                    force: opts.upgrade_force,
+                })
+            }
             .Headless => {
                 let cfg_path = if opts.config_path.is_empty() { default_config_path() } else { opts.config_path.clone() }
                 let cfg = load_config_file(cfg_path)

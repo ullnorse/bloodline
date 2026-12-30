@@ -20,10 +20,12 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <IOKit/serial/ioss.h>
+#include <mach-o/dyld.h>
 #endif
 
 #ifdef __linux__
@@ -547,4 +549,110 @@ int32_t bloodline_serial_tcp_accept(int32_t listen_fd, uint32_t timeout_ms) {
     int fl = fcntl(cfd, F_GETFL, 0);
     if (fl >= 0) (void)fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
     return (int32_t)cfd;
+}
+
+/* Resolves the canonical filesystem path of the currently executing binary.
+ * Returns path byte length (>0) on success, or -errno (<0) on failure. */
+int32_t bloodline_serial_self_exe_path(uint8_t *out_buf, uint64_t cap) {
+    if (out_buf == NULL || cap < 16) return -EINVAL;
+    char raw[4096];
+    memset(raw, 0, sizeof(raw));
+#ifdef __linux__
+    ssize_t n = readlink("/proc/self/exe", raw, sizeof(raw) - 1);
+    if (n < 0) return -errno;
+    raw[n] = '\0';
+#elif defined(__APPLE__)
+    uint32_t sz = (uint32_t)sizeof(raw);
+    if (_NSGetExecutablePath(raw, &sz) != 0) return -ENAMETOOLONG;
+#else
+    return -ENOSYS;
+#endif
+    char resolved[4096];
+    const char *final_path = realpath(raw, resolved);
+    if (final_path == NULL) {
+        final_path = raw;
+    }
+    size_t plen = strlen(final_path);
+    if (plen + 1 > (size_t)cap) return -ENAMETOOLONG;
+    memcpy(out_buf, final_path, plen + 1);
+    return (int32_t)plen;
+}
+
+/* Writes the compile-time OS/arch release target string (e.g. "linux-x86_64", "macos-arm64"). */
+int32_t bloodline_serial_platform_id(uint8_t *out_buf, uint64_t cap) {
+    if (out_buf == NULL || cap < 16) return -EINVAL;
+#if defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
+    const char *id = "linux-x86_64";
+#elif defined(__linux__) && (defined(__aarch64__) || defined(__arm64__))
+    const char *id = "linux-aarch64";
+#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    const char *id = "macos-arm64";
+#elif defined(__APPLE__) && (defined(__x86_64__) || defined(_M_X64))
+    const char *id = "macos-x86_64";
+#else
+    const char *id = "unknown";
+#endif
+    size_t len = strlen(id);
+    if (len + 1 > (size_t)cap) return -ENAMETOOLONG;
+    memcpy(out_buf, id, len + 1);
+    return (int32_t)len;
+}
+
+/* Atomically writes `data[0..len]` to a sibling temp file, sets mode 0755, fsyncs,
+ * and renames over `target_path`. Returns 0 on success or -errno (<0) on failure. */
+int32_t bloodline_serial_atomic_install(
+    const char *target_path,
+    const uint8_t *data,
+    uint64_t len
+) {
+    if (target_path == NULL || target_path[0] == '\0' || data == NULL || len == 0) {
+        return -EINVAL;
+    }
+    char tmp_path[4200];
+    int wn = snprintf(tmp_path, sizeof(tmp_path), "%s.upgrade.%ld.tmp", target_path, (long)getpid());
+    if (wn < 0 || (size_t)wn >= sizeof(tmp_path)) {
+        return -ENAMETOOLONG;
+    }
+
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(tmp_path, flags, 0755);
+    if (fd < 0) {
+        return -errno;
+    }
+
+    uint64_t written = 0;
+    while (written < len) {
+        ssize_t n = write(fd, data + written, (size_t)(len - written));
+        if (n > 0) {
+            written += (uint64_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        int e = n < 0 ? errno : EIO;
+        close(fd);
+        unlink(tmp_path);
+        return -e;
+    }
+
+    if (fchmod(fd, 0755) != 0) {
+        int e = errno;
+        close(fd);
+        unlink(tmp_path);
+        return -e;
+    }
+    (void)fsync(fd);
+    if (close(fd) != 0) {
+        int e = errno;
+        unlink(tmp_path);
+        return -e;
+    }
+    if (rename(tmp_path, target_path) != 0) {
+        int e = errno;
+        unlink(tmp_path);
+        return -e;
+    }
+    return 0;
 }
