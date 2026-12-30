@@ -22,6 +22,9 @@
 #include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <IOKit/serial/ioss.h>
+#endif
 
 #ifdef __linux__
 /* Avoid header conflicts with <termios.h> by declaring asm-generic termios2 constants cleanly. */

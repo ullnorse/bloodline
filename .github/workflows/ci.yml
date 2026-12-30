@@ -21,6 +21,7 @@ jobs:
     name: Blood CI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ ubuntu-latest, macos-latest ]
 
@@ -38,13 +39,15 @@ jobs:
           curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Lock, check, lint, test, and build
+      - name: Fetch locked dependencies, check, lint, test, and build
         run: |
           blood --version
-          blood pkg lock --frozen
-          blood check --all-errors
-          blood lint
-          blood test
-          blood build bloodline.main -o ./bloodline
+          blood pkg fetch
+          blood check --frozen --all-errors
+          blood lint --frozen
+          blood test --frozen
+          blood build --frozen bloodline.main -o ./bloodline
           ./bloodline --version
           ./bloodline --list
+          ./bloodline --sim esp32 --script examples/esp32_selftest.lua
+          ./bloodline --sim uboot --script examples/uboot_xmodem_flash.lua
