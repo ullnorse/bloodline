@@ -76,12 +76,23 @@ test "realterm & hterm: mixed TX parser, control escapes, binary/decimal radices
     assert frames[1].bytes == [0xAA, 0x55, 0x03, 0x04]
 }
 
-test "plotter: parses JSON telemetry lines in addition to key:val and CSV" {
+test "plotter: parses JSON telemetry lines and ignores ESP32-S3 boot logs and JSON-RPC" {
     let s = parse_telemetry_line("{\"temp\": 25.4, \"hum\": 61.2, \"vbat\": 3.94, \"ok\": true}")
     assert s.len() == 3
     assert s[0].name == "temp"
     assert s[1].name == "hum"
     assert s[2].name == "vbat"
+
+    // Real ESP32-S3 ROM, ESP-IDF bootloader, and U-Boot lines must NOT create bogus plotter channels
+    assert parse_telemetry_line("rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)").is_empty()
+    assert parse_telemetry_line("mode:DIO, clock div:2").is_empty()
+    assert parse_telemetry_line("load:0x3fce2820,len:0x13b0").is_empty()
+    assert parse_telemetry_line("I (30) boot.esp32s3: Boot SPI Speed : 40MHz").is_empty()
+    assert parse_telemetry_line("I (47) boot:  0 nvs              WiFi data        01 02 00009000 00006000").is_empty()
+    assert parse_telemetry_line("I (82) esp_image: segment 2: paddr=000164a4 vaddr=40378000 size=02b48h").is_empty()
+    assert parse_telemetry_line("DRAM:  512 MiB | Flash: 32 MiB QSPI | UART0 @ 115200 8N1").is_empty()
+    assert parse_telemetry_line("Hit any key to stop autoboot: 3").is_empty()
+    assert parse_telemetry_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/ull_ready\",\"params\":{\"chip\":\"esp32s3\",\"restored_tasks\":1}}").is_empty()
 }
 
 test "triggers: YAT auto-responder interrupts U-Boot autoboot automatically" {

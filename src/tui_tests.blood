@@ -38,5 +38,14 @@ test "tui: headless render, connect, plotter, hex view, theme toggle, and help m
         let _ = tui_handle_msg(mut st, .ToggleHelp)
         let _ = app.draw { mut v => tui_draw(mut st, mut v) }
         assert app.contains("Serial Hardware Workbench in Blood")
+
+        // Close Help & verify narrow terminal layout (84x24) hides sidebar cleanly without overflow
+        let _ = tui_handle_msg(mut st, .ToggleHelp)
+        st.cols = 84
+        st.rows = 24
+        let narrow = tui.TestApp.new<TuiMsg>(84, 24)
+        let _ = narrow.draw { mut v => tui_draw(mut st, mut v) }
+        assert narrow.contains("BLOODLINE")
+        assert narrow.contains("LIVE OSCILLOSCOPE")
     }
 }

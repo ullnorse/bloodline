@@ -6,6 +6,8 @@ pub struct ScriptResult {
     pub ok: bool
     pub logs: Vec<str>
     pub error: str = ""
+    pub tx_bytes: u64 = 0
+    pub rx_bytes: u64 = 0
 }
 
 /// Built-in example Lua automation scripts for instant testing & demos.
@@ -23,6 +25,7 @@ pub fn default_script_presets() -> Vec<ScriptPreset> {
             description: "Resets ESP32, verifies boot banner, toggles LED, checks PONG",
             code: """
             log("Starting ESP32 automated self-test...")
+            drain()
             send_line("status")
             local ok1, line1 = expect("ESP32", 1500)
             log("Status matched=" .. tostring(ok1) .. " -> " .. line1)
@@ -72,6 +75,8 @@ priv struct LuaHostState {
     handle: Option<PortHandle>
     logs: Vec<str>
     rx_acc: std.bytes.Bytes
+    tx_bytes: u64 = 0
+    rx_bytes: u64 = 0
 }
 
 priv fn lua_arg_str(args: [lua.Value], idx: u64) -> str {
@@ -170,11 +175,26 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
             fail lua.Error.host("cannot call '${name}': serial port is not connected")
         }
 
+        if name == "drain" {
+            let drained: u64 = 0
+            for _ in 0..8u64 {
+                let chunk = SerialBus.read(h, 4096, 5) ?? []
+                if chunk.is_empty() { break }
+                drained += chunk.len()
+            }
+            Shared.with_mutex(state, { mut st =>
+                st.rx_acc.clear()
+                st.rx_bytes += drained
+            })
+            return [lua.Value.from_i64(drained.to_i64())]
+        }
+
         if name == "send" {
             let data = lua_arg_bytes(args, 0)
             let written = try { SerialBus.write(h, data.view_of())? } catch {
                 e => fail lua.Error.host("send failed: $e")
             }
+            Shared.with_mutex(state, { mut st => st.tx_bytes += written })
             return [lua.Value.from_i64(written.to_i64())]
         }
 
@@ -184,6 +204,7 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
             let written = try { SerialBus.write(h, raw.view_of())? } catch {
                 e => fail lua.Error.host("send_line failed: $e")
             }
+            Shared.with_mutex(state, { mut st => st.tx_bytes += written })
             return [lua.Value.from_i64(written.to_i64())]
         }
 
@@ -195,6 +216,7 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
             let written = try { SerialBus.write(h, bytes.view_of())? } catch {
                 e => fail lua.Error.host("send_hex failed: $e")
             }
+            Shared.with_mutex(state, { mut st => st.tx_bytes += written })
             return [lua.Value.from_i64(written.to_i64())]
         }
 
@@ -206,6 +228,7 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
             let written = try { SerialBus.write(h, bytes.view_of())? } catch {
                 e => fail lua.Error.host("send_mixed failed: $e")
             }
+            Shared.with_mutex(state, { mut st => st.tx_bytes += written })
             return [lua.Value.from_i64(written.to_i64())]
         }
 
@@ -227,11 +250,12 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
 
         if name == "reset" {
             let errs: u64 = 0
+            // Espressif standard normal reset: DTR=0, RTS=1 (EN low, IO0 high) -> 80ms -> RTS=0, DTR=0 (EN high -> boot)
             if (try SerialBus.set_dtr(h, false)).is_err() { errs += 1 }
-            if (try SerialBus.set_rts(h, false)).is_err() { errs += 1 }
-            std.sys.Clock.sleep(std.time.millis(50))
             if (try SerialBus.set_rts(h, true)).is_err() { errs += 1 }
-            if (try SerialBus.set_dtr(h, true)).is_err() { errs += 1 }
+            std.sys.Clock.sleep(std.time.millis(80))
+            if (try SerialBus.set_rts(h, false)).is_err() { errs += 1 }
+            if (try SerialBus.set_dtr(h, false)).is_err() { errs += 1 }
             return [lua.Value.Bool(errs == 0)]
         }
 
@@ -246,6 +270,7 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
             let payload = lua_arg_bytes(args, 0)
             let use_1k = lua_arg_bool(args, 1, false)
             let rep = xmodem_send_bytes(h, payload.view_of(), use_1k, 40)
+            Shared.with_mutex(state, { mut st => st.tx_bytes += rep.bytes_sent })
             return [lua.Value.Bool(rep.ok), lua.Value.from_str(rep.message)]
         }
 
@@ -263,6 +288,7 @@ priv layer BloodLineLuaHost(state: Shared<Mutex<LuaHostState>>): lua.Host needs 
                 let chunk = SerialBus.read(h, 2048, 40) ?? []
                 if !chunk.is_empty() {
                     Shared.with_mutex(state, { mut st =>
+                        st.rx_bytes += chunk.len()
                         st.rx_acc.push_bytes(chunk.view_of())
                     })
                 }
@@ -317,8 +343,8 @@ pub fn run_lua_script(handle: Option<PortHandle>, source: str) -> ScriptResult n
         e => return ScriptResult { ok: false, logs: [], error: "lua init failed: ${e.message}" }
     }
 
-    let fns: [str; 16] = [
-        "log", "sleep", "send", "send_line", "send_hex", "send_mixed",
+    let fns: [str; 17] = [
+        "log", "sleep", "drain", "send", "send_line", "send_hex", "send_mixed",
         "expect", "reset", "set_dtr", "set_rts", "send_break", "xmodem_send",
         "crc8", "crc16_modbus", "crc16_xmodem", "crc32",
     ]
@@ -341,7 +367,9 @@ pub fn run_lua_script(handle: Option<PortHandle>, source: str) -> ScriptResult n
         }
     }
 
-    let logs = Shared.with_mutex(state, { st => st.logs.clone() })
+    let (logs, tx_bytes, rx_bytes) = Shared.with_mutex(state, { st =>
+        (st.logs.clone(), st.tx_bytes, st.rx_bytes)
+    })
     let vm_out = vm.take_output()
     for line in vm_out {
         logs.push(line.clone())
@@ -350,5 +378,7 @@ pub fn run_lua_script(handle: Option<PortHandle>, source: str) -> ScriptResult n
         ok: run_err.is_empty(),
         logs,
         error: run_err,
+        tx_bytes,
+        rx_bytes,
     }
 }

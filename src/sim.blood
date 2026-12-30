@@ -384,8 +384,9 @@ pub fn SimDevice.set_rts(mut d: SimDevice, high: bool) {
     d.prev_rts = was_high
     d.lines.rts = high
     d.lines.cts = high
-    // Detect classic ESP32 EN/RTS falling-then-rising hardware reset edge!
-    if !was_high && high && d.kind is .Esp32Telemetry {
+    // Match real ESP32/CH343 auto-reset circuit: EN = ~(RTS & ~DTR).
+    // When RTS drops HIGH->LOW while DTR is LOW, EN rises and boots the chip!
+    if was_high && !high && !d.lines.dtr && d.kind is .Esp32Telemetry {
         d.tick = 0
         push_str_bytes(mut d.rx_queue, "\r\n\x1b[31mrst:0x1 (POWERON_RESET via DTR/RTS pulse)\x1b[0m\r\n")
         d.emit_boot_banner()

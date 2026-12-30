@@ -68,30 +68,47 @@ priv fn basename_of(path: str) -> str {
     parts[parts.len() - 1].clone()
 }
 
+priv fn known_usb_vendor(vid_upper: str) -> str {
+    match vid_upper {
+        "1A86" => "WCH"
+        "10C4" => "Silicon Labs"
+        "0403" => "FTDI"
+        "303A" => "Espressif"
+        "2E8A" => "Raspberry Pi"
+        "067B" => "Prolific"
+        "2341" | "2A03" => "Arduino"
+        "1366" => "SEGGER"
+        "0483" => "STMicroelectronics"
+        "0D28" => "Arm Mbed"
+        "1915" => "Nordic Semiconductor"
+        _ => ""
+    }
+}
+
 priv fn inspect_sysfs_tty(sys_root: str, name: str) -> PortInfo needs { std.sys.Fs } {
     let dev_path = "/dev/${name}"
     let base = "${sys_root}/${name}/device"
 
-    // USB metadata lives one or two parents up from the interface device directory.
-    let vid = read_trimmed("${base}/../idVendor")
-    let pid = read_trimmed("${base}/../idProduct")
-    let vid_fallback = if vid.is_empty() { read_trimmed("${base}/../../idVendor") } else { vid }
-    let pid_fallback = if pid.is_empty() { read_trimmed("${base}/../../idProduct") } else { pid }
-
-    let vid_pid = if !vid_fallback.is_empty() && !pid_fallback.is_empty() {
-        "${std.text.ascii_upper_str(vid_fallback)}:${std.text.ascii_upper_str(pid_fallback)}"
+    // Locate the exact USB device directory (one or two levels up from the interface)
+    // and read all USB descriptors strictly from that directory so a missing `manufacturer`
+    // file never falls through to the parent USB hub!
+    let vid1 = read_trimmed("${base}/../idVendor")
+    let usb_dir = if !vid1.is_empty() {
+        "${base}/.."
+    } else if !read_trimmed("${base}/../../idVendor").is_empty() {
+        "${base}/../.."
     } else {
         ""
     }
 
-    let mfr1 = read_trimmed("${base}/../manufacturer")
-    let manufacturer = if mfr1.is_empty() { read_trimmed("${base}/../../manufacturer") } else { mfr1 }
+    let vid = if !usb_dir.is_empty() { std.text.ascii_upper_str(read_trimmed("${usb_dir}/idVendor")) } else { "" }
+    let pid = if !usb_dir.is_empty() { std.text.ascii_upper_str(read_trimmed("${usb_dir}/idProduct")) } else { "" }
+    let vid_pid = if !vid.is_empty() && !pid.is_empty() { "${vid}:${pid}" } else { "" }
 
-    let prod1 = read_trimmed("${base}/../product")
-    let product = if prod1.is_empty() { read_trimmed("${base}/../../product") } else { prod1 }
-
-    let ser1 = read_trimmed("${base}/../serial")
-    let serial_number = if ser1.is_empty() { read_trimmed("${base}/../../serial") } else { ser1 }
+    let raw_mfr = if !usb_dir.is_empty() { read_trimmed("${usb_dir}/manufacturer") } else { "" }
+    let manufacturer = if !raw_mfr.is_empty() { raw_mfr } else { known_usb_vendor(vid) }
+    let product = if !usb_dir.is_empty() { read_trimmed("${usb_dir}/product") } else { "" }
+    let serial_number = if !usb_dir.is_empty() { read_trimmed("${usb_dir}/serial") } else { "" }
 
     let driver_link = std.sys.Fs.read_link("${base}/driver") ?? ""
     let driver = if driver_link.is_empty() { "" } else { basename_of(driver_link) }

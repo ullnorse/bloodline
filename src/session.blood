@@ -243,6 +243,7 @@ pub fn Session.disconnect(mut s: Session) needs { SerialBus, std.sys.Clock } {
         s.handle = .None
     }
     s.status = .Disconnected
+    s.last_error = ""
     s.reconnect_attempts = 0
     s.log_sys("disconnected ${s.cfg.serial.port}", now_ms)
 }
@@ -530,6 +531,10 @@ pub fn Session.run_script(mut s: Session, source: str) -> ScriptResult needs { S
     let now_ms = std.sys.Clock.now() / 1_000_000
     s.log_sys("running Lua automation script...", now_ms)
     let res = run_lua_script(s.handle, source)
+    s.tx_bytes += res.tx_bytes
+    s.rx_bytes += res.rx_bytes
+    s.rate_window_tx += res.tx_bytes
+    s.rate_window_rx += res.rx_bytes
     let done_ms = std.sys.Clock.now() / 1_000_000
     for ln in res.logs {
         s.push_entry(.Sys, "[LUA] ${ln}", "", [], 0, "LUA", if res.ok { "info" } else { "err" }, done_ms)
@@ -595,7 +600,8 @@ pub fn Session.toggle_rts(mut s: Session) needs { SerialBus, std.sys.Clock } {
     }
 }
 
-/// Classic ESP32/Arduino hardware reset sequence (pulse RTS/EN low -> high).
+/// Standard Espressif ESP32/ESP32-S3/ESP32-C6 auto-reset sequence (CH343/CP2102/FTDI):
+/// DTR=LOW, RTS=HIGH pulls EN low (reset) while IO0 stays high, then RTS=LOW releases EN to boot normally.
 pub fn Session.pulse_reset(mut s: Session) needs { SerialBus, std.sys.Clock } {
     let now_ms = std.sys.Clock.now() / 1_000_000
     let .Some(h) = s.handle else {
@@ -604,13 +610,13 @@ pub fn Session.pulse_reset(mut s: Session) needs { SerialBus, std.sys.Clock } {
     }
     let err_count: u64 = 0
     if (try SerialBus.set_dtr(h, false)).is_err() { err_count += 1 }
-    if (try SerialBus.set_rts(h, false)).is_err() { err_count += 1 }
-    std.sys.Clock.sleep(std.time.millis(50))
     if (try SerialBus.set_rts(h, true)).is_err() { err_count += 1 }
-    if (try SerialBus.set_dtr(h, true)).is_err() { err_count += 1 }
+    std.sys.Clock.sleep(std.time.millis(80))
+    if (try SerialBus.set_rts(h, false)).is_err() { err_count += 1 }
+    if (try SerialBus.set_dtr(h, false)).is_err() { err_count += 1 }
     s.lines = SerialBus.modem_lines(h) ?? s.lines
     if err_count == 0 {
-        s.log_sys("sent hardware DTR/RTS reset pulse", now_ms)
+        s.log_sys("sent ESP32 hardware reset pulse (EN low -> boot)", now_ms)
     } else {
         s.log_sys("sent DTR/RTS reset pulse (${err_count} pin ioctl unsupported on this port)", now_ms)
     }

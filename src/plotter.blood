@@ -29,8 +29,22 @@ priv fn is_number_char(b: u8) -> bool {
     (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.'
 }
 
+priv fn is_value_delim(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == ',' || b == ';' || b == ')' || b == ']' || b == '}' || b == '%' || b == '\r' || b == '\n'
+}
+
+priv fn looks_like_hex_addr_digits(s: str) -> bool {
+    // Reject zero-padded multi-digit addresses like `00010020` (from ESP-IDF `paddr=00010020`)
+    let bytes = std.bytes.of_str(s)
+    bytes.len() >= 4 && bytes[0] == '0' && bytes[1] >= '0' && bytes[1] <= '9' && !s.contains(".")
+}
+
 /// Extracts top-level numeric fields from a flat JSON object line (e.g. `{"temp":24.3,"hum":58.1}`).
+/// Skips JSON-RPC protocol envelopes (`"jsonrpc"`) so RPC control messages don't pollute the plotter.
 priv fn parse_json_telemetry(line: str) -> Vec<PlotSample> {
+    if line.contains("\"jsonrpc\"") {
+        return []
+    }
     let out: Vec<PlotSample> = []
     let bytes = std.bytes.of_str(line)
     let i: u64 = 0
@@ -56,14 +70,17 @@ priv fn parse_json_telemetry(line: str) -> Vec<PlotSample> {
                     i += 1
                 }
                 let v_end = i
-                if v_end > v_start && k_end > k_start {
+                let clean_end = v_end >= bytes.len() || is_value_delim(bytes[v_end])
+                if clean_end && v_end > v_start && k_end > k_start {
                     let key_s = line[k_start..k_end]
                     let val_s = line[v_start..v_end]
-                    let parsed = try { std.num.parse_f64(val_s)? } catch {
-                        std.Malformed { .. } => 0.0 / 0.0
-                    }
-                    if is_finite_f64(parsed) {
-                        out.push(PlotSample { name: key_s.clone(), value: parsed })
+                    if !looks_like_hex_addr_digits(val_s) {
+                        let parsed = try { std.num.parse_f64(val_s)? } catch {
+                            std.Malformed { .. } => 0.0 / 0.0
+                        }
+                        if is_finite_f64(parsed) {
+                            out.push(PlotSample { name: key_s.clone(), value: parsed })
+                        }
                     }
                 }
                 continue
@@ -74,17 +91,38 @@ priv fn parse_json_telemetry(line: str) -> Vec<PlotSample> {
     out
 }
 
+priv fn is_key_boundary(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == ',' || b == ';' || b == '>' || b == '(' || b == '['
+}
+
+priv fn is_mcu_boot_or_idf_log(trimmed: str) -> bool {
+    // Skip ESP-IDF structured logs (`I (123) tag: ...`, `W (...)`, `E (...)`, `D (...)`, `V (...)`)
+    // and ESP-ROM boot config lines (`mode:DIO, clock div:2`, `rst:0x1 ...`)
+    let bytes = std.bytes.of_str(trimmed)
+    if bytes.len() >= 4
+        && (bytes[0] == 'I' || bytes[0] == 'W' || bytes[0] == 'E' || bytes[0] == 'D' || bytes[0] == 'V')
+        && bytes[1] == ' '
+        && bytes[2] == '('
+        && bytes[3] >= '0'
+        && bytes[3] <= '9'
+    {
+        return true
+    }
+    trimmed.starts_with("mode:") || trimmed.starts_with("rst:") || trimmed.starts_with("ESP-ROM:")
+}
+
 /// Parses numeric telemetry channels from a serial line.
 /// Supports:
 /// - `temp:24.3 hum:58.1 vbat:3.92`
 /// - `temp=24.3, hum=58.1`
 /// - `>temp:24.3` (Teleplot prefix)
 /// - `12.3, 45.6, 78.9` (Arduino Serial Plotter CSV)
-/// Strips ANSI color codes first and rejects NaN/Inf.
+/// Strips ANSI color codes first and rejects NaN/Inf, hex addresses (`0x...`, `00010020`),
+/// ESP-IDF/ROM boot logs, and suffixed tokens (`40MHz`, `05d00h`).
 pub fn parse_telemetry_line(line: str) -> Vec<PlotSample> {
     let clean = strip_ansi_str(line)
     let trimmed = clean.trim()
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_mcu_boot_or_idf_log(trimmed) {
         return []
     }
 
@@ -96,19 +134,21 @@ pub fn parse_telemetry_line(line: str) -> Vec<PlotSample> {
         if !json_samples.is_empty() {
             return json_samples
         }
+        return []
     }
 
     let bytes = std.bytes.of_str(trimmed)
     let i: u64 = 0
 
-    // Pass 1: look for named `key:val` or `key=val` (with optional `>` Teleplot prefix)
+    // Pass 1: look for tight `key:val` or `key=val` (with optional `>` Teleplot prefix)
     while i < bytes.len() {
         let b = bytes[i]
         if b == '>' {
             i += 1
             continue
         }
-        if is_ident_start(b) {
+        let at_boundary = i == 0 || is_key_boundary(bytes[i - 1])
+        if at_boundary && is_ident_start(b) {
             let key_start = i
             while i < bytes.len() && is_ident_byte(bytes[i]) {
                 i += 1
@@ -116,23 +156,22 @@ pub fn parse_telemetry_line(line: str) -> Vec<PlotSample> {
             let key_end = i
             if i < bytes.len() && (bytes[i] == ':' || bytes[i] == '=') {
                 i += 1
-                // Optional spaces after `:`/`=`
-                while i < bytes.len() && bytes[i] == ' ' {
-                    i += 1
-                }
                 let val_start = i
                 while i < bytes.len() && is_number_char(bytes[i]) {
                     i += 1
                 }
                 let val_end = i
-                if val_end > val_start && key_end > key_start {
+                let clean_end = val_end >= bytes.len() || is_value_delim(bytes[val_end])
+                if clean_end && val_end > val_start && key_end > key_start {
                     let key_s = trimmed[key_start..key_end]
                     let val_s = trimmed[val_start..val_end]
-                    let parsed = try { std.num.parse_f64(val_s)? } catch {
-                        std.Malformed { .. } => 0.0 / 0.0
-                    }
-                    if is_finite_f64(parsed) {
-                        samples.push(PlotSample { name: key_s.clone(), value: parsed })
+                    if !looks_like_hex_addr_digits(val_s) {
+                        let parsed = try { std.num.parse_f64(val_s)? } catch {
+                            std.Malformed { .. } => 0.0 / 0.0
+                        }
+                        if is_finite_f64(parsed) {
+                            samples.push(PlotSample { name: key_s.clone(), value: parsed })
+                        }
                     }
                 }
                 continue
@@ -453,11 +492,16 @@ pub fn render_braille_plot(p: Plotter, width: u64, height: u64) -> Vec<str> {
         let out = std.bytes.Bytes.with_capacity(width * 3)
         for col in 0..width {
             let m = masks[row * width + col]
-            // Unicode Braille U+2800..U+28FF encoded directly as 3-byte UTF-8:
-            // U+2800 + m = 0xE2, 0xA0 | (m >> 6), 0x80 | (m & 0x3F)
-            out.push_byte(0xE2)
-            out.push_byte(0xA0 | (m >> 6))
-            out.push_byte(0x80 | (m & 0x3F))
+            if m == 0 {
+                // Use ASCII space for blank cells so non-uniform Braille fallback fonts stay aligned
+                out.push_byte(' ')
+            } else {
+                // Unicode Braille U+2800..U+28FF encoded directly as 3-byte UTF-8:
+                // U+2800 + m = 0xE2, 0xA0 | (m >> 6), 0x80 | (m & 0x3F)
+                out.push_byte(0xE2)
+                out.push_byte(0xA0 | (m >> 6))
+                out.push_byte(0x80 | (m & 0x3F))
+            }
         }
         rows.push(out.to_str() ?? "")
     }

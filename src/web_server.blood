@@ -20,6 +20,7 @@ const RT_XMODEM: u32 = 16
 const RT_INSPECT: u32 = 17
 const RT_PROFILE: u32 = 18
 const RT_REPLAY: u32 = 19
+const RT_MACROS_EDIT: u32 = 20
 
 @derive(std.Json)
 priv struct SendReq {
@@ -33,6 +34,16 @@ priv struct SendReq {
 @derive(Copy, std.Json)
 priv struct MacroReq {
     index: u64 = 0
+}
+
+@derive(std.Json)
+priv struct MacroEditReq {
+    action: str = "add"
+    index: u64 = 0
+    name: str = ""
+    payload: str = ""
+    is_hex: bool = false
+    line_ending: LineEnding = .Lf
 }
 
 @derive(std.Json)
@@ -162,6 +173,7 @@ pub service WebSessionStore {
     fn refresh_ports() -> ()
     fn send_req(req: SendReq) -> bool
     fn fire_macro(index: u64) -> bool
+    fn macro_action(req: MacroEditReq) -> ()
     fn patch_settings(patch: SettingsPatch) -> ()
     fn pin_action(action: str) -> ()
     fn clear_target(target: str) -> ()
@@ -238,6 +250,37 @@ pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSess
         Shared.with_mutex(store, { mut ws =>
             let i = ws.active
             ws.tabs[i].send_macro(index)
+        })
+    }
+
+    fn macro_action(req: MacroEditReq) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            match std.text.ascii_lower_str(req.action) {
+                "add" => {
+                    let clean_name = req.name.trim()
+                    if !clean_name.is_empty() && !req.payload.is_empty() && ws.tabs[i].cfg.macros.len() < 16 {
+                        ws.tabs[i].cfg.macros.push(MacroDef {
+                            name: clean_name,
+                            payload: req.payload.clone(),
+                            is_hex: req.is_hex,
+                            line_ending: req.line_ending,
+                        })
+                    }
+                }
+                "delete" => {
+                    if req.index < ws.tabs[i].cfg.macros.len() {
+                        let kept: Vec<MacroDef> = []
+                        for k in 0..ws.tabs[i].cfg.macros.len() {
+                            if k != req.index {
+                                kept.push(ws.tabs[i].cfg.macros[k].clone())
+                            }
+                        }
+                        ws.tabs[i].cfg.macros = kept
+                    }
+                }
+                _ => {}
+            }
         })
     }
 
@@ -318,6 +361,26 @@ pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSess
                     let next_cfg = ws.tabs[ws.active].cfg.clone()
                     if req.port is .Some(p) && !p.is_empty() {
                         next_cfg.serial.port = p.clone()
+                    } else {
+                        // Pick the first discovered port not already open in another tab (preferring physical hardware)
+                        let ports = SerialBus.list_ports()
+                        let picked: Option<str> = .None
+                        for p in ports {
+                            let used = for t in ws.tabs {
+                                if t.cfg.serial.port == p.path {
+                                    break true
+                                }
+                            } else {
+                                false
+                            }
+                            if !used {
+                                picked = .Some(p.path.clone())
+                                break
+                            }
+                        }
+                        if picked is .Some(path) {
+                            next_cfg.serial.port = path
+                        }
                     }
                     let _ = ws.add_tab(next_cfg, now_ms)
                 }
@@ -405,6 +468,9 @@ pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSess
             let i = ws.active
             if index < ws.tabs[i].cfg.profiles.len() {
                 let prof = ws.tabs[i].cfg.profiles[index].clone()
+                if ws.tabs[i].status is .Connected || ws.tabs[i].status is .Reconnecting {
+                    ws.tabs[i].disconnect()
+                }
                 ws.tabs[i].apply_profile(prof)
             }
         })
@@ -444,6 +510,7 @@ pub layer BloodLineWebApp: http.App needs { WebSessionStore } {
         b.add(.Post, "/api/inspect", RT_INSPECT)?
         b.add(.Post, "/api/profile", RT_PROFILE)?
         b.add(.Post, "/api/replay", RT_REPLAY)?
+        b.add(.Post, "/api/macros", RT_MACROS_EDIT)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -481,6 +548,15 @@ pub layer BloodLineWebApp: http.App needs { WebSessionStore } {
             RT_MACRO => {
                 match decode_req_body<MacroReq>(req) {
                     .Ok(body) => http.Response.json(200, ApiOk { ok: WebSessionStore.fire_macro(body.index) })
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_MACROS_EDIT => {
+                match decode_req_body<MacroEditReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.macro_action(body)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
                     .Err(msg) => http.Response.error_json(400, "bad_request", msg)
                 }
             }

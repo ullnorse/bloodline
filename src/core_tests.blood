@@ -339,6 +339,30 @@ test "ports: discover USB serial devices from synthetic sysfs in MemFs" {
     }
 }
 
+test "ports: missing device manufacturer never leaks parent USB hub manufacturer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dev")?
+        std.sys.write_text("/dev/ttyACM0", "")?
+
+        // Simulate CH343 (1a86:55d3, no manufacturer file) behind a GenesysLogic hub at ../..
+        std.sys.Fs.make_dir_all("/sys/class/tty/ttyACM0/device")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/idVendor", "1a86\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/idProduct", "55d3\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/product", "USB Single Serial\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/serial", "5B3D078563\n")?
+        std.sys.write_text("/sys/class/tty/idVendor", "05e3\n")?
+        std.sys.write_text("/sys/class/tty/manufacturer", "GenesysLogic\n")?
+        std.sys.write_text("/sys/class/tty/product", "USB2.1 Hub\n")?
+
+        let ports = discover_ports_in("/dev", "/sys/class/tty", false)
+        assert ports.len() == 1
+        assert ports[0].vid_pid == "1A86:55D3"
+        assert ports[0].manufacturer == "WCH"
+        assert ports[0].product == "USB Single Serial"
+        assert ports[0].serial_number == "5B3D078563"
+    }
+}
+
 test "config: TOML roundtrip through MemFs" {
     provide { std.sys.MemFs } {
         let cfg = AppConfig.default_config()

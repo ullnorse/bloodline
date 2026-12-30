@@ -65,20 +65,31 @@ test "web: zero-socket HTTP loopback serves Workbench HTML and full serial contr
             assert ins_res.status == 200
             assert response_text(ins_res).contains("CBF43926")
 
-            // 9. Sandboxed Lua 5.1 script execution API
-            let lua_res = http.call(.Post, "/api/script", "", "{\"code\":\"send_line('ping'); local ok, ln = expect('PONG', 1000); log('GOT:' .. tostring(ok))\"}")
+            // 9. Sandboxed Lua 5.1 script execution API (updates TX/RX counters!)
+            let prev_tx = snap3.tx_bytes
+            let lua_res = http.call(.Post, "/api/script", "", "{\"code\":\"drain(); send_line('ping'); local ok, ln = expect('PONG', 1000); log('GOT:' .. tostring(ok))\"}")
             assert lua_res.status == 200
             assert response_text(lua_res).contains("GOT:true")
 
-            // 10. Multi-tab workspace API
-            let tab_res = http.call(.Post, "/api/tabs", "", "{\"action\":\"add\",\"port\":\"sim://uboot-xmodem\"}")
+            // 10. Live Macro Editor API (add & delete)
+            let mac_add = http.call(.Post, "/api/macros", "", "{\"action\":\"add\",\"name\":\"VER\",\"payload\":\"status\",\"is_hex\":false,\"line_ending\":\"Lf\"}")
+            assert mac_add.status == 200
+            let st_mac = std.json.decode<SessionSnapshot>(response_text(http.call(.Get, "/api/state?since=0")))?
+            assert st_mac.tx_bytes > prev_tx
+            assert st_mac.macros.len() == 7
+            let mac_del = http.call(.Post, "/api/macros", "", "{\"action\":\"delete\",\"index\":6}")
+            assert mac_del.status == 200
+
+            // 11. Multi-tab workspace API (smart unused port selection when port omitted)
+            let tab_res = http.call(.Post, "/api/tabs", "", "{\"action\":\"add\"}")
             assert tab_res.status == 200
             let st4_res = http.call(.Get, "/api/state?since=0")
             let snap4 = std.json.decode<SessionSnapshot>(response_text(st4_res))?
             assert snap4.tabs.len() == 2
             assert snap4.active_tab == 1
+            assert snap4.config.port != "sim://esp32-telemetry"
 
-            // 11. Disconnect
+            // 12. Disconnect
             let disc_res = http.call(.Post, "/api/disconnect", "", "{}")
             assert disc_res.status == 200
         }

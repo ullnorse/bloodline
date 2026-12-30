@@ -2,6 +2,7 @@
 -- Run with: bloodline --sim esp32 --script examples/esp32_selftest.lua
 
 log("Querying device status...")
+drain()
 send_line("status")
 local ok1, line1 = expect("ESP32", 1500)
 assert(ok1, "timed out waiting for status response")

@@ -60,12 +60,30 @@ pub fn main() -> u8 {
                 let cfg_path = if opts.config_path.is_empty() { default_config_path() } else { opts.config_path.clone() }
                 let cfg = load_config_file(cfg_path)
                 apply_cli_overrides(mut cfg, opts)
+                if opts.device is .None && cfg.serial.port == "sim://esp32-telemetry" {
+                    let discovered = SerialBus.list_ports()
+                    for p in discovered {
+                        if !p.is_sim {
+                            cfg.serial.port = p.path.clone()
+                            break
+                        }
+                    }
+                }
                 return run_web_server(cfg, opts.web_port, opts.auto_connect)
             }
             .Tui => {
                 let cfg_path = if opts.config_path.is_empty() { default_config_path() } else { opts.config_path.clone() }
                 let cfg = load_config_file(cfg_path)
                 apply_cli_overrides(mut cfg, opts)
+                if opts.device is .None && cfg.serial.port == "sim://esp32-telemetry" {
+                    let discovered = SerialBus.list_ports()
+                    for p in discovered {
+                        if !p.is_sim {
+                            cfg.serial.port = p.path.clone()
+                            break
+                        }
+                    }
+                }
                 return run_tui(cfg, cfg_path, opts.auto_connect)
             }
         }
