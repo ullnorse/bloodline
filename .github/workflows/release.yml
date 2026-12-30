@@ -42,7 +42,7 @@ jobs:
           blood check --frozen --all-errors
           blood lint --frozen
           blood test --frozen
-          blood build --frozen bloodline.main -o "./bloodline-${{ matrix.target }}"
+          blood build --frozen --opt=z --lto=full bloodline.main -o "./bloodline-${{ matrix.target }}"
           chmod +x "./bloodline-${{ matrix.target }}"
           "./bloodline-${{ matrix.target }}" --version
 

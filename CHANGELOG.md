@@ -5,6 +5,14 @@ All notable changes to BloodLine will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-30
+
+### Changed
+- Reduced native release binary size by ~40% (`4.74 MB` → `2.83 MB` on Linux x86_64) by building releases with `--opt=z --lto=full`.
+
+### Fixed
+- Show connected port/baud status and Reset/Tools hints instead of the disconnected prompt when clearing the terminal log on an active session.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added

@@ -7,7 +7,7 @@
 
 A native serial terminal, binary protocol analyzer, live telemetry plotter, and Lua-scriptable hardware workbench written in [Blood](https://github.com/anomalyco/blood).
 
-BloodLine compiles to a single self-contained native binary (~3.4 MB) with three interfaces: a full-screen terminal UI (`pkg/tui`), an offline embedded graphical Web Workbench (`pkg/http`), and a scriptable CLI for headless capture, Lua automation, and XMODEM transfers.
+BloodLine compiles to a single self-contained native binary (~2.8 MB with `--opt=z --lto=full`) with three interfaces: a full-screen terminal UI (`pkg/tui`), an offline embedded graphical Web Workbench (`pkg/http`), and a scriptable CLI for headless capture, Lua automation, and XMODEM transfers.
 
 ![BloodLine Web Workbench — Dark Theme](screenshots/web_dark.png)
 
@@ -75,7 +75,7 @@ bloodline --upgrade           # Download, verify SHA-256, and replace binary ato
 ```bash
 git clone https://github.com/ullnorse/bloodline.git
 cd bloodline
-blood build bloodline.main -o ./bloodline
+blood build --frozen --opt=z --lto=full bloodline.main -o ./bloodline
 ```
 
 Optionally symlink `./bloodline` into `~/.local/bin/bloodline`:
