@@ -62,7 +62,7 @@ BloodLine is structured around Blood's typed effect system (`service` / `layer` 
 | `src/tui_app.blood` | Full-screen `pkg/tui` application |
 | `src/web_server.blood` | `pkg/http` router and JSON API |
 | `src/web_ui.blood` | Embedded single-file HTML/CSS/Canvas Web Workbench |
-| `src/cli.blood` | CLI parser (`rustcom`-compatible flags + BloodLine modes) |
+| `src/cli.blood` | CLI flag parser and mode configuration |
 | `src/headless.blood` | `--list`, `--headless`, `--script`/`--eval`, and `--xmodem` CLI runners |
 | `src/main.blood` | Root capability wiring (`provide { std.sys.Host, ... }`) |
 

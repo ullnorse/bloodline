@@ -16,7 +16,7 @@ pub enum RunMode {
     Version
 }
 
-/// Parsed command-line options (100% compatible with `rustcom` flags + BloodLine Pro extensions).
+/// Parsed command-line options for BloodLine.
 @derive(Eq, Show)
 pub struct CliOptions {
     pub mode: RunMode = .Tui
@@ -70,7 +70,7 @@ pub fn cli_help_text() -> str {
       --upgrade [--check] [--force]       Self-upgrade binary from GitHub Releases (SHA-256 verified)
       --sim [esp32|uboot|loopback|cobs]   Quick-connect to a built-in virtual hardware device
 
-    SERIAL OPTIONS (compatible with rustcom):
+    SERIAL OPTIONS:
       -d, --device <DEVICE>        Serial path (/dev/ttyACM0, /dev/serial/by-id/..., tcp://host:port, sim://...)
       -b, --baudrate <BAUD>        Baud rate (standard or custom via Linux termios2) [default: 115200]
       -t, --data-bits <5|6|7|8>    Data bits [default: 8]

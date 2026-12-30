@@ -1,6 +1,6 @@
 namespace bloodline
 
-test "cli: parses rustcom-compatible flags and BloodLine extensions" {
+test "cli: parses serial flags and workbench extensions" {
     let args: Vec<str> = [
         "-d", "/dev/ttyACM0",
         "-b", "921600",

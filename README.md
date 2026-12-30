@@ -15,8 +15,6 @@ BloodLine compiles to a single self-contained native binary (~3.4 MB) with three
 
 Embedded debugging usually splits across five separate tools: a serial monitor for text logs, a binary viewer for hex/CRCs, a plotter for sensor streams, a macro tool for bootloader prompts, and a separate transfer utility for XMODEM. BloodLine combines them into one binary built around Blood's typed effects (`service SerialBus`), sandboxed Lua 5.1 (`pkg/lua`), and built-in formal verification (`pkg/verify`).
 
-It succeeds [`rustcom`](https://github.com/ullnorse/rustcom) and keeps full compatibility with its serial CLI flags (`-d`, `-b`, `-t`, `-p`, `-s`, `-f`).
-
 ## Features
 
 - **Calm day-to-day workflow, deep workbench on demand**
@@ -171,7 +169,7 @@ MODES:
   --upgrade [--check] [--force]       Self-upgrade binary from GitHub Releases (SHA-256 verified)
   --sim [esp32|uboot|loopback|cobs]   Connect to a built-in virtual device
 
-SERIAL OPTIONS (compatible with rustcom):
+SERIAL OPTIONS:
   -d, --device <DEVICE>               Device path, tcp://host:port, or sim://...
   -b, --baudrate <BAUD>               Baud rate (standard or custom) [default: 115200]
   -t, --data-bits <5|6|7|8>           Data bits [default: 8]
