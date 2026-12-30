@@ -1,0 +1,309 @@
+namespace bloodline
+
+/// Algebraic effect service abstracting serial port hardware, virtual simulators, and test mocks.
+/// Any session, TUI, Web server, or CLI command only `needs { SerialBus }`, so real hardware,
+/// virtual ESP32 simulators, and deterministic mocks swap cleanly at compile time via `provide`.
+pub service SerialBus {
+    fn list_ports() -> Vec<PortInfo>
+    fn open(cfg: SerialConfig) -> PortHandle fails { SerialError }
+    fn close(handle: PortHandle) -> ()
+    fn read(handle: PortHandle, max_bytes: u64, timeout_ms: u32) -> Vec<u8> fails { SerialError }
+    fn write(handle: PortHandle, data: [u8]) -> u64 fails { SerialError }
+    fn flush(handle: PortHandle) -> () fails { SerialError }
+    fn set_dtr(handle: PortHandle, high: bool) -> () fails { SerialError }
+    fn set_rts(handle: PortHandle, high: bool) -> () fails { SerialError }
+    fn modem_lines(handle: PortHandle) -> ModemLines fails { SerialError }
+    fn send_break(handle: PortHandle, duration_ms: u32) -> () fails { SerialError }
+}
+
+priv struct SimTable {
+    next_id: i32 = 1
+    devices: Map<i32, SimDevice>
+}
+
+priv fn SimTable.new() -> SimTable {
+    SimTable { next_id: 1, devices: Map.new() }
+}
+
+/// Live serial bus layer: routes `sim://...` ports to the built-in virtual hardware lab
+/// and all OS paths (`/dev/tty*`, `/dev/pts/*`) to POSIX termios/ioctl via `SerialSys`.
+pub layer SerialBus.Live: SerialBus needs { SerialSys, std.sys.Fs, std.sys.Clock } {
+    let sims: Shared<Mutex<SimTable>> = Shared.new_mutex<SimTable>(SimTable.new())
+
+    fn list_ports() -> Vec<PortInfo> {
+        discover_ports(true)
+    }
+
+    fn open(cfg: SerialConfig) -> PortHandle fails { SerialError } {
+        if cfg.port.starts_with("sim://") {
+            let dev = SimDevice.open(cfg.port)?
+            let id = Shared.with_mutex(sims, { mut tbl =>
+                let assigned = tbl.next_id
+                tbl.next_id += 1
+                tbl.devices.insert(assigned, move dev)
+                assigned
+            })
+            return PortHandle { id, is_sim: true, is_tcp: false }
+        }
+        if cfg.port.starts_with("tcp://") {
+            let fd = posix_tcp_open(cfg.port, 2500)?
+            return PortHandle { id: fd, is_sim: false, is_tcp: true }
+        }
+        let fd = posix_open(cfg)?
+        PortHandle { id: fd, is_sim: false, is_tcp: false }
+    }
+
+    fn close(handle: PortHandle) -> () {
+        if handle.is_sim {
+            Shared.with_mutex(sims, { mut tbl =>
+                let _ = tbl.devices.remove(handle.id)
+            })
+        } else {
+            posix_close(handle.id)
+        }
+    }
+
+    fn read(handle: PortHandle, max_bytes: u64, timeout_ms: u32) -> Vec<u8> fails { SerialError } {
+        if handle.is_sim {
+            let now_ms = std.sys.Clock.now() / 1_000_000
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    dev.step(now_ms)
+                    let chunk = dev.read_rx(max_bytes)
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<Vec<u8>, SerialError>.Ok(chunk)
+                } else {
+                    Result<Vec<u8>, SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        posix_read(handle.id, max_bytes, timeout_ms)?
+    }
+
+    fn write(handle: PortHandle, data: [u8]) -> u64 fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    let n = dev.write_tx(data)
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<u64, SerialError>.Ok(n)
+                } else {
+                    Result<u64, SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        posix_write(handle.id, data)?
+    }
+
+    fn flush(handle: PortHandle) -> () fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    dev.flush()
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<(), SerialError>.Ok(())
+                } else {
+                    Result<(), SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        if handle.is_tcp {
+            return ()
+        }
+        posix_flush(handle.id)?
+    }
+
+    fn set_dtr(handle: PortHandle, high: bool) -> () fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    dev.set_dtr(high)
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<(), SerialError>.Ok(())
+                } else {
+                    Result<(), SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        if handle.is_tcp {
+            fail SerialError.Unsupported { detail: "DTR not supported on raw TCP socket" }
+        }
+        posix_set_dtr(handle.id, high)?
+    }
+
+    fn set_rts(handle: PortHandle, high: bool) -> () fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    dev.set_rts(high)
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<(), SerialError>.Ok(())
+                } else {
+                    Result<(), SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        if handle.is_tcp {
+            fail SerialError.Unsupported { detail: "RTS not supported on raw TCP socket" }
+        }
+        posix_set_rts(handle.id, high)?
+    }
+
+    fn modem_lines(handle: PortHandle) -> ModemLines fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { tbl =>
+                if tbl.devices.get_view(handle.id) is .Some(dev) {
+                    Result<ModemLines, SerialError>.Ok(dev.lines)
+                } else {
+                    Result<ModemLines, SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        if handle.is_tcp {
+            return ModemLines { dtr: false, rts: false, cts: true, dsr: true, dcd: true, ri: false }
+        }
+        posix_get_lines(handle.id)?
+    }
+
+    fn send_break(handle: PortHandle, duration_ms: u32) -> () fails { SerialError } {
+        if handle.is_sim {
+            let out = Shared.with_mutex(sims, { mut tbl =>
+                if tbl.devices.remove(handle.id) is .Some(dev) {
+                    dev.send_break()
+                    tbl.devices.insert(handle.id, move dev)
+                    Result<(), SerialError>.Ok(())
+                } else {
+                    Result<(), SerialError>.Err(SerialError.NotConnected)
+                }
+            })
+            return out?
+        }
+        if handle.is_tcp {
+            fail SerialError.Unsupported { detail: "UART BREAK not supported on raw TCP socket" }
+        }
+        posix_send_break(handle.id, duration_ms)?
+    }
+}
+
+/// Pure zero-FFI simulator layer for deterministic tests, headless demos, and sandboxed runs.
+pub layer SerialBus.Sim: SerialBus needs { std.sys.Clock } {
+    let sims: Shared<Mutex<SimTable>> = Shared.new_mutex<SimTable>(SimTable.new())
+
+    fn list_ports() -> Vec<PortInfo> {
+        virtual_ports()
+    }
+
+    fn open(cfg: SerialConfig) -> PortHandle fails { SerialError } {
+        let dev = SimDevice.open(cfg.port)?
+        let id = Shared.with_mutex(sims, { mut tbl =>
+            let assigned = tbl.next_id
+            tbl.next_id += 1
+            tbl.devices.insert(assigned, move dev)
+            assigned
+        })
+        PortHandle { id, is_sim: true }
+    }
+
+    fn close(handle: PortHandle) -> () {
+        Shared.with_mutex(sims, { mut tbl =>
+            let _ = tbl.devices.remove(handle.id)
+        })
+    }
+
+    fn read(handle: PortHandle, max_bytes: u64, _timeout_ms: u32) -> Vec<u8> fails { SerialError } {
+        let now_ms = std.sys.Clock.now() / 1_000_000
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                dev.step(now_ms)
+                let chunk = dev.read_rx(max_bytes)
+                tbl.devices.insert(handle.id, move dev)
+                Result<Vec<u8>, SerialError>.Ok(chunk)
+            } else {
+                Result<Vec<u8>, SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn write(handle: PortHandle, data: [u8]) -> u64 fails { SerialError } {
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                let n = dev.write_tx(data)
+                tbl.devices.insert(handle.id, move dev)
+                Result<u64, SerialError>.Ok(n)
+            } else {
+                Result<u64, SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn flush(handle: PortHandle) -> () fails { SerialError } {
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                dev.flush()
+                tbl.devices.insert(handle.id, move dev)
+                Result<(), SerialError>.Ok(())
+            } else {
+                Result<(), SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn set_dtr(handle: PortHandle, high: bool) -> () fails { SerialError } {
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                dev.set_dtr(high)
+                tbl.devices.insert(handle.id, move dev)
+                Result<(), SerialError>.Ok(())
+            } else {
+                Result<(), SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn set_rts(handle: PortHandle, high: bool) -> () fails { SerialError } {
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                dev.set_rts(high)
+                tbl.devices.insert(handle.id, move dev)
+                Result<(), SerialError>.Ok(())
+            } else {
+                Result<(), SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn modem_lines(handle: PortHandle) -> ModemLines fails { SerialError } {
+        let out = Shared.with_mutex(sims, { tbl =>
+            if tbl.devices.get_view(handle.id) is .Some(dev) {
+                Result<ModemLines, SerialError>.Ok(dev.lines)
+            } else {
+                Result<ModemLines, SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+
+    fn send_break(handle: PortHandle, _duration_ms: u32) -> () fails { SerialError } {
+        let out = Shared.with_mutex(sims, { mut tbl =>
+            if tbl.devices.remove(handle.id) is .Some(dev) {
+                dev.send_break()
+                tbl.devices.insert(handle.id, move dev)
+                Result<(), SerialError>.Ok(())
+            } else {
+                Result<(), SerialError>.Err(SerialError.NotConnected)
+            }
+        })
+        out?
+    }
+}

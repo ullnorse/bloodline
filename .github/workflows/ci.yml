@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'docs/**'
+      - 'screenshots/**'
+  pull_request:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'docs/**'
+      - 'screenshots/**'
+
+jobs:
+  check-and-test:
+    name: Blood CI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, macos-latest ]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Lock, check, lint, test, and build
+        run: |
+          blood --version
+          blood pkg lock --frozen
+          blood check --all-errors
+          blood lint
+          blood test
+          blood build bloodline.main -o ./bloodline
+          ./bloodline --version
+          ./bloodline --list

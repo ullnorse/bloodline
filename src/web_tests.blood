@@ -1,0 +1,86 @@
+namespace bloodline
+
+priv fn response_text(r: http.Response) -> str {
+    match r.body {
+        .Text(s) => s.clone()
+        .Bytes(b) => std.bytes.to_str(b.view_of()) ?? ""
+        .Empty | .SizedEmpty(_) => ""
+    }
+}
+
+test "web: zero-socket HTTP loopback serves Workbench HTML and full serial control API" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://esp32-telemetry"
+        provide { WebSessionStore.Live(cfg, false), BloodLineWebApp } {
+            // 1. Embedded HTML Workbench page
+            let page = http.call(.Get, "/")
+            assert page.status == 200
+            let html = response_text(page)
+            assert html.contains("BLOODLINE")
+            assert html.contains("<canvas id=\"scope\"")
+
+            // 2. Connect to sim://esp32-telemetry via JSON API
+            let conn_body = std.json.encode(cfg.serial)
+            let conn_res = http.call(.Post, "/api/connect", "", conn_body)
+            assert conn_res.status == 200
+
+            // 3. Poll state & verify telemetry + plotter channels populated
+            let st_res = http.call(.Get, "/api/state?since=0")
+            assert st_res.status == 200
+            let st_txt = response_text(st_res)
+            let snap = std.json.decode<SessionSnapshot>(st_txt)?
+            assert snap.status == .Connected
+            assert snap.plotter.series.len() >= 3
+            assert !snap.entries.is_empty()
+
+            // 4. Send interactive command and verify PONG reply
+            let send_res = http.call(.Post, "/api/send", "", "{\"payload\":\"ping\",\"is_hex\":false,\"line_ending\":\"Lf\"}")
+            assert send_res.status == 200
+            let st2_res = http.call(.Get, "/api/state?since=0")
+            let st2_txt = response_text(st2_res)
+            assert st2_txt.contains("PONG")
+
+            // 5. Toggle settings (theme -> Light, view_mode -> Hex)
+            let set_res = http.call(.Post, "/api/settings", "", "{\"theme\":\"Light\",\"view_mode\":\"Hex\"}")
+            assert set_res.status == 200
+            let st3_res = http.call(.Get, "/api/state?since=0")
+            let st3_txt = response_text(st3_res)
+            let snap3 = std.json.decode<SessionSnapshot>(st3_txt)?
+            assert snap3.theme == .Light
+            assert snap3.view_mode == .Hex
+
+            // 6. Trigger ESP32 reset pin action
+            let pin_res = http.call(.Post, "/api/pins", "", "{\"action\":\"reset\"}")
+            assert pin_res.status == 200
+
+            // 7. Export CSV log
+            let exp_res = http.call(.Get, "/api/export?format=csv")
+            assert exp_res.status == 200
+            let csv = response_text(exp_res)
+            assert csv.starts_with("seq,ts_ms,")
+
+            // 8. RealTerm Packet & CRC Inspector API
+            let ins_res = http.call(.Post, "/api/inspect", "", "{\"hex\":\"31 32 33 34 35 36 37 38 39\"}")
+            assert ins_res.status == 200
+            assert response_text(ins_res).contains("CBF43926")
+
+            // 9. Sandboxed Lua 5.1 script execution API
+            let lua_res = http.call(.Post, "/api/script", "", "{\"code\":\"send_line('ping'); local ok, ln = expect('PONG', 1000); log('GOT:' .. tostring(ok))\"}")
+            assert lua_res.status == 200
+            assert response_text(lua_res).contains("GOT:true")
+
+            // 10. Multi-tab workspace API
+            let tab_res = http.call(.Post, "/api/tabs", "", "{\"action\":\"add\",\"port\":\"sim://uboot-xmodem\"}")
+            assert tab_res.status == 200
+            let st4_res = http.call(.Get, "/api/state?since=0")
+            let snap4 = std.json.decode<SessionSnapshot>(response_text(st4_res))?
+            assert snap4.tabs.len() == 2
+            assert snap4.active_tab == 1
+
+            // 11. Disconnect
+            let disc_res = http.call(.Post, "/api/disconnect", "", "{}")
+            assert disc_res.status == 200
+        }
+    }
+}

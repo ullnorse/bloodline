@@ -1,0 +1,32 @@
+# Example BloodLine configuration (~/.config/bloodline/config.toml)
+
+[serial]
+port = "/dev/ttyACM0"
+baud_rate = 115200
+data_bits = "8"
+parity = "none"
+stop_bits = "1"
+flow_control = "none"
+
+[ui]
+line_ending = "lf"
+frame_mode = "line"
+theme = "dark"
+timestamps = true
+auto_scroll = true
+auto_reconnect = true
+show_plotter = true
+show_sidebar = true
+max_log_entries = 2000
+
+[[macros]]
+name = "STATUS"
+payload = "status"
+is_hex = false
+line_ending = "lf"
+
+[[macros]]
+name = "MODBUS READ"
+payload = "01 03 00 00 00 02 C4 0B"
+is_hex = true
+line_ending = "none"

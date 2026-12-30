@@ -1,0 +1,281 @@
+namespace bloodline
+
+/// Low-level C FFI bindings to `serial_sys.c` (POSIX termios + ioctl + PTY test helper).
+pub extern service SerialSys {
+    fn open_raw(
+        path: std.ffi.CStr,
+        baud: u32,
+        data_bits: u8,
+        parity: u8,
+        stop_bits: u8,
+        flow_ctrl: u8,
+    ) -> i32 = "bloodline_serial_open"
+
+    fn close_raw(fd: i32) -> i32 = "bloodline_serial_close"
+
+    fn read_raw(
+        fd: i32,
+        @ptr mut buf: [u8],
+        len: u64,
+        timeout_ms: u32,
+    ) -> i64 = "bloodline_serial_read"
+
+    fn write_raw(
+        fd: i32,
+        @ptr buf: [u8],
+        len: u64,
+    ) -> i64 = "bloodline_serial_write"
+
+    fn flush_raw(fd: i32) -> i32 = "bloodline_serial_flush"
+
+    fn set_line_raw(fd: i32, line_kind: u8, high: u8) -> i32 = "bloodline_serial_set_line"
+
+    fn get_lines_raw(fd: i32) -> i32 = "bloodline_serial_get_lines"
+
+    fn send_break_raw(fd: i32, duration_ms: u32) -> i32 = "bloodline_serial_send_break"
+
+    fn open_pty_pair_raw(
+        mut out_master_fd: i32,
+        @ptr mut slave_path_buf: [u8],
+        slave_path_cap: u64,
+    ) -> i32 = "bloodline_serial_open_pty_pair"
+
+    fn tcp_open_raw(
+        host: std.ffi.CStr,
+        port: u16,
+        timeout_ms: u32,
+    ) -> i32 = "bloodline_serial_tcp_open"
+
+    fn tcp_listen_loopback_raw(
+        mut out_port: u16,
+    ) -> i32 = "bloodline_serial_tcp_listen_loopback"
+
+    fn tcp_accept_raw(
+        listen_fd: i32,
+        timeout_ms: u32,
+    ) -> i32 = "bloodline_serial_tcp_accept"
+}
+
+pub fn errno_message(code: i32) -> str {
+    let e = if code < 0 { 0 - code } else { code }
+    match e {
+        1 => "operation not permitted (EPERM)"
+        2 => "device not found (ENOENT)"
+        5 => "I/O error (EIO)"
+        6 => "device disconnected (ENXIO)"
+        9 => "bad file descriptor (EBADF)"
+        11 => "resource temporarily unavailable (EAGAIN)"
+        13 => "permission denied — add user to dialout group (EACCES)"
+        16 => "device busy (EBUSY)"
+        22 => "invalid parameter (EINVAL)"
+        25 => "not a TTY/serial device (ENOTTY)"
+        _ => "OS errno ${e}"
+    }
+}
+
+pub fn posix_open(cfg: SerialConfig) -> i32 needs { SerialSys } fails { SerialError } {
+    if cfg.port.is_empty() {
+        fail SerialError.InvalidConfig { detail: "serial port path is empty" }
+    }
+    let fd: i32 = provide { std.mem.Arena } {
+        let cpath = try { std.ffi.CStr.from_str(cfg.port)? } catch {
+            std.Malformed { .. } => fail SerialError.InvalidConfig { detail: "port path contains NUL byte" }
+        }
+        SerialSys.open_raw(
+            cpath,
+            cfg.baud_rate,
+            cfg.data_bits.as_u8(),
+            cfg.parity.as_u8(),
+            cfg.stop_bits.as_u8(),
+            cfg.flow_control.as_u8(),
+        )
+    }
+    if fd < 0 {
+        let err = 0 - fd
+        fail SerialError.OpenFailed {
+            port: cfg.port.clone(),
+            errno: err,
+            detail: errno_message(err),
+        }
+    }
+    fd
+}
+
+pub fn posix_close(fd: i32) needs { SerialSys } {
+    if fd >= 0 {
+        let _ = SerialSys.close_raw(fd)
+    }
+}
+
+pub fn posix_read(fd: i32, max_bytes: u64, timeout_ms: u32) -> Vec<u8> needs { SerialSys } fails { SerialError } {
+    if fd < 0 {
+        fail SerialError.NotConnected
+    }
+    let cap: u64 = if max_bytes == 0 { 1 } else if max_bytes > 65_536 { 65_536 } else { max_bytes }
+    let buf = Vec.filled<u8>(cap, 0)
+    let n = SerialSys.read_raw(fd, mut buf.items.slice_mut(0, cap), cap, timeout_ms)
+    if n < 0 {
+        let err = (0 - n).to_i32()
+        if err == 6 || err == 5 || err == 19 {
+            fail SerialError.Disconnected { detail: errno_message(err) }
+        }
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    let count = n.to_u64()
+    if count == 0 {
+        return []
+    }
+    buf.truncate(count)
+    buf
+}
+
+pub fn posix_write(fd: i32, data: [u8]) -> u64 needs { SerialSys } fails { SerialError } {
+    if fd < 0 {
+        fail SerialError.NotConnected
+    }
+    if data.len() == 0 {
+        return 0
+    }
+    let n = SerialSys.write_raw(fd, data, data.len())
+    if n < 0 {
+        let err = (0 - n).to_i32()
+        if err == 6 || err == 5 || err == 19 || err == 32 {
+            fail SerialError.Disconnected { detail: errno_message(err) }
+        }
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    n.to_u64()
+}
+
+pub fn posix_flush(fd: i32) needs { SerialSys } fails { SerialError } {
+    if fd < 0 {
+        fail SerialError.NotConnected
+    }
+    let r = SerialSys.flush_raw(fd)
+    if r < 0 {
+        let err = 0 - r
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+}
+
+pub fn posix_set_dtr(fd: i32, high: bool) needs { SerialSys } fails { SerialError } {
+    if fd < 0 { fail SerialError.NotConnected }
+    let v: u8 = if high { 1 } else { 0 }
+    let r = SerialSys.set_line_raw(fd, 0, v)
+    if r < 0 {
+        let err = 0 - r
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+}
+
+pub fn posix_set_rts(fd: i32, high: bool) needs { SerialSys } fails { SerialError } {
+    if fd < 0 { fail SerialError.NotConnected }
+    let v: u8 = if high { 1 } else { 0 }
+    let r = SerialSys.set_line_raw(fd, 1, v)
+    if r < 0 {
+        let err = 0 - r
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+}
+
+pub fn posix_get_lines(fd: i32) -> ModemLines needs { SerialSys } fails { SerialError } {
+    if fd < 0 { fail SerialError.NotConnected }
+    let mask = SerialSys.get_lines_raw(fd)
+    if mask < 0 {
+        let err = 0 - mask
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    ModemLines.from_mask(mask)
+}
+
+pub fn posix_send_break(fd: i32, duration_ms: u32) needs { SerialSys } fails { SerialError } {
+    if fd < 0 { fail SerialError.NotConnected }
+    let r = SerialSys.send_break_raw(fd, duration_ms)
+    if r < 0 {
+        let err = 0 - r
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+}
+
+/// Opens a POSIX PTY master/slave pair for real kernel-level serial tests.
+priv fn posix_open_pty_pair() -> (i32, str) needs { SerialSys } fails { SerialError } {
+    let master_fd: i32 = -1
+    let path_buf = Vec.filled<u8>(256, 0)
+    let rc = SerialSys.open_pty_pair_raw(mut master_fd, mut path_buf.items.slice_mut(0, 256), 256)
+    if rc < 0 {
+        let err = 0 - rc
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    path_buf.truncate(rc.to_u64())
+    let slave_path = try { std.text.from_utf8(path_buf)? } catch {
+        std.Malformed { .. } => {
+            posix_close(master_fd)
+            fail SerialError.IoFailed { errno: 22, detail: "non-UTF8 PTY slave path" }
+        }
+    }
+    (master_fd, slave_path)
+}
+
+/// Parses `tcp://host:port` into `(host, port)`.
+pub fn parse_tcp_endpoint(url: str) -> (str, u16) fails { SerialError } {
+    if !url.starts_with("tcp://") {
+        fail SerialError.InvalidConfig { detail: "TCP endpoint must start with tcp://" }
+    }
+    let rest: view str = url[6..]
+    let colon = try { rest.find(":")? } catch {
+        std.NotFound { .. } => fail SerialError.InvalidConfig { detail: "TCP endpoint missing :port (expected tcp://host:port)" }
+    }
+    let host_v: view str = rest[0..colon]
+    let port_v: view str = rest[colon + 1..]
+    if host_v.is_empty() || port_v.is_empty() {
+        fail SerialError.InvalidConfig { detail: "invalid TCP endpoint '${url}'" }
+    }
+    let port_u64 = try { std.num.parse_u64(port_v.to_owned())? } catch {
+        _ => fail SerialError.InvalidConfig { detail: "invalid TCP port in '${url}'" }
+    }
+    if port_u64 == 0 || port_u64 > 65_535 {
+        fail SerialError.InvalidConfig { detail: "TCP port out of range in '${url}'" }
+    }
+    (host_v.to_owned(), port_u64.to_u16())
+}
+
+/// Opens a raw TCP serial bridge socket (`tcp://host:port`, e.g. ser2net, ESP-Link, QEMU).
+pub fn posix_tcp_open(url: str, timeout_ms: u32) -> i32 needs { SerialSys } fails { SerialError } {
+    let (host, port) = parse_tcp_endpoint(url)?
+    let fd: i32 = provide { std.mem.Arena } {
+        let chost = try { std.ffi.CStr.from_str(host)? } catch {
+            std.Malformed { .. } => fail SerialError.InvalidConfig { detail: "TCP host contains NUL byte" }
+        }
+        SerialSys.tcp_open_raw(chost, port, timeout_ms)
+    }
+    if fd < 0 {
+        let err = 0 - fd
+        fail SerialError.OpenFailed {
+            port: url.clone(),
+            errno: err,
+            detail: errno_message(err),
+        }
+    }
+    fd
+}
+
+/// Test helper: creates a loopback TCP listener returning `(listen_fd, port)`.
+priv fn posix_tcp_listen_loopback() -> (i32, u16) needs { SerialSys } fails { SerialError } {
+    let port: u16 = 0
+    let fd = SerialSys.tcp_listen_loopback_raw(mut port)
+    if fd < 0 {
+        let err = 0 - fd
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    (fd, port)
+}
+
+/// Test helper: accepts one client on a loopback TCP listener.
+priv fn posix_tcp_accept(listen_fd: i32, timeout_ms: u32) -> i32 needs { SerialSys } fails { SerialError } {
+    let cfd = SerialSys.tcp_accept_raw(listen_fd, timeout_ms)
+    if cfd < 0 {
+        let err = 0 - cfd
+        fail SerialError.IoFailed { errno: err, detail: errno_message(err) }
+    }
+    cfd
+}

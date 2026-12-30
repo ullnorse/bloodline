@@ -1,0 +1,488 @@
+namespace bloodline
+
+const HEX_UPPER: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+]
+
+priv fn push_hex_byte(mut out: std.bytes.Bytes, b: u8) {
+    let hi = ((b >> 4) & 0x0F).to_u64()
+    let lo = (b & 0x0F).to_u64()
+    out.push_byte(HEX_UPPER[hi])
+    out.push_byte(HEX_UPPER[lo])
+}
+
+priv fn push_hex_u32(mut out: std.bytes.Bytes, v: u32) {
+    push_hex_byte(mut out, ((v >> 24) & 0xFF).to_u8())
+    push_hex_byte(mut out, ((v >> 16) & 0xFF).to_u8())
+    push_hex_byte(mut out, ((v >> 8) & 0xFF).to_u8())
+    push_hex_byte(mut out, (v & 0xFF).to_u8())
+}
+
+/// Formats bytes as uppercase space-separated hex (e.g. `"41 0A FF"`).
+pub fn format_hex_inline(data: [u8]) -> str {
+    if data.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 3)
+    for i in 0..data.len() {
+        if i > 0 {
+            out.push_byte(' ')
+        }
+        push_hex_byte(mut out, data[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// RealTerm-style 8-bit binary display (`"01000001 00001010"`).
+pub fn format_binary_bytes(data: [u8]) -> str {
+    if data.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 9)
+    for i in 0..data.len() {
+        if i > 0 {
+            out.push_byte(' ')
+        }
+        let b = data[i]
+        for bit in 0..8u64 {
+            let shift = (7 - bit).to_u8()
+            out.push_byte(if ((b >> shift) & 1) != 0 { '1' } else { '0' })
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// RealTerm-style zero-padded unsigned decimal byte display (`"065 010 255"`).
+pub fn format_decimal_bytes(data: [u8]) -> str {
+    if data.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 4)
+    for i in 0..data.len() {
+        if i > 0 {
+            out.push_byte(' ')
+        }
+        let v = data[i].to_u64()
+        let h = (v / 100).to_u8()
+        let t = ((v / 10) % 10).to_u8()
+        let o = (v % 10).to_u8()
+        out.push_byte('0' + h)
+        out.push_byte('0' + t)
+        out.push_byte('0' + o)
+    }
+    out.to_str() ?? ""
+}
+
+/// RealTerm / HTerm control-character visualizer (`<NUL><STX>AT<CR><LF><ESC>`).
+pub fn format_control_escapes(data: [u8]) -> str {
+    if data.len() == 0 {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for b in data {
+        match b {
+            0x00 => out.push_str("<NUL>")
+            0x01 => out.push_str("<SOH>")
+            0x02 => out.push_str("<STX>")
+            0x03 => out.push_str("<ETX>")
+            0x04 => out.push_str("<EOT>")
+            0x05 => out.push_str("<ENQ>")
+            0x06 => out.push_str("<ACK>")
+            0x07 => out.push_str("<BEL>")
+            0x08 => out.push_str("<BS>")
+            0x09 => out.push_str("<TAB>")
+            0x0A => out.push_str("<LF>")
+            0x0B => out.push_str("<VT>")
+            0x0C => out.push_str("<FF>")
+            0x0D => out.push_str("<CR>")
+            0x11 => out.push_str("<XON>")
+            0x13 => out.push_str("<XOFF>")
+            0x15 => out.push_str("<NAK>")
+            0x18 => out.push_str("<CAN>")
+            0x1B => out.push_str("<ESC>")
+            0x7F => out.push_str("<DEL>")
+            _ => {
+                if b >= 0x20 && b <= 0x7E {
+                    out.push_byte(b)
+                } else {
+                    out.push_str("<0x")
+                    push_hex_byte(mut out, b)
+                    out.push_byte('>')
+                }
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Formats bytes as a classic 16-byte-per-row hex + ASCII dump with offset gutter.
+pub fn format_hex_dump(data: [u8], base_offset: u64) -> Vec<str> {
+    if data.len() == 0 {
+        return []
+    }
+    let rows: Vec<str> = []
+    let pos: u64 = 0
+    while pos < data.len() {
+        let out = std.bytes.Bytes.with_capacity(80)
+        let off = (base_offset + pos).to_u32()
+        push_hex_u32(mut out, off)
+        out.push_str("  ")
+
+        let row_end = if pos + 16 < data.len() { pos + 16 } else { data.len() }
+        for col in 0..16u64 {
+            if col == 8 {
+                out.push_byte(' ')
+            }
+            if pos + col < row_end {
+                push_hex_byte(mut out, data[pos + col])
+                out.push_byte(' ')
+            } else {
+                out.push_str("   ")
+            }
+        }
+        out.push_str(" |")
+        for col in 0..(row_end - pos) {
+            let b = data[pos + col]
+            if b >= 0x20 && b <= 0x7E {
+                out.push_byte(b)
+            } else {
+                out.push_byte('.')
+            }
+        }
+        out.push_byte('|')
+        rows.push(out.to_str() ?? "")
+        pos = row_end
+    }
+    rows
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Parses hex byte sequences for TX hex mode.
+/// Accepts `"DE AD BE EF"`, `"0xde, 0xad"`, `"deadbeef"`, `"\x41\x42"`, etc.
+pub fn parse_hex_input(input: str) -> Vec<u8> fails { std.Malformed } {
+    let raw = std.bytes.of_str(input)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == ':' || b == '-' || b == ';' {
+            i += 1
+            continue
+        }
+        if b == '0' && i + 1 < raw.len() && (raw[i + 1] == 'x' || raw[i + 1] == 'X') {
+            i += 2
+            continue
+        }
+        if b == '\\' && i + 1 < raw.len() && (raw[i + 1] == 'x' || raw[i + 1] == 'X') {
+            i += 2
+            continue
+        }
+        let .Some(hi) = hex_nibble(b) else {
+            fail std.Malformed { at: i }
+        }
+        if i + 1 >= raw.len() {
+            fail std.Malformed { at: i }
+        }
+        let .Some(lo) = hex_nibble(raw[i + 1]) else {
+            fail std.Malformed { at: i + 1 }
+        }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+/// HTerm-style mixed packet composer parser!
+/// Supports quoted ASCII strings with escapes (`\r`, `\n`, `\t`, `\0`, `\"`, `\\`, `\xNN`)
+/// interleaved with raw hex tokens (`0x02`, `AA`, `55`, `0D 0A`), e.g.:
+/// `0x02 "AT+VER\r\n" 0x03` or `AA 55 "HELLO" 00`.
+pub fn parse_mixed_input(input: str) -> Vec<u8> fails { std.Malformed } {
+    let raw = std.bytes.of_str(input)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw[i]
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == ',' || b == ';' {
+            i += 1
+            continue
+        }
+        if b == '"' {
+            i += 1
+            let closed = false
+            while i < raw.len() {
+                let c = raw[i]
+                if c == '"' {
+                    i += 1
+                    closed = true
+                    break
+                }
+                if c == '\\' && i + 1 < raw.len() {
+                    let esc = raw[i + 1]
+                    match esc {
+                        'r' => { out.push('\r'); i += 2 }
+                        'n' => { out.push('\n'); i += 2 }
+                        't' => { out.push('\t'); i += 2 }
+                        '0' => { out.push(0); i += 2 }
+                        '"' => { out.push('"'); i += 2 }
+                        '\\' => { out.push('\\'); i += 2 }
+                        'x' | 'X' => {
+                            if i + 3 >= raw.len() { fail std.Malformed { at: i } }
+                            let .Some(hi) = hex_nibble(raw[i + 2]) else { fail std.Malformed { at: i + 2 } }
+                            let .Some(lo) = hex_nibble(raw[i + 3]) else { fail std.Malformed { at: i + 3 } }
+                            out.push((hi << 4) | lo)
+                            i += 4
+                        }
+                        _ => { out.push(esc); i += 2 }
+                    }
+                } else {
+                    out.push(c)
+                    i += 1
+                }
+            }
+            if !closed {
+                fail std.Malformed { at: raw.len() }
+            }
+            continue
+        }
+        // Outside quotes: allow \r, \n, \t, \0, \xNN or hex byte pairs / 0xNN
+        if b == '\\' && i + 1 < raw.len() {
+            let esc = raw[i + 1]
+            match esc {
+                'r' => { out.push('\r'); i += 2; continue }
+                'n' => { out.push('\n'); i += 2; continue }
+                't' => { out.push('\t'); i += 2; continue }
+                '0' => { out.push(0); i += 2; continue }
+                'x' | 'X' => {
+                    if i + 3 >= raw.len() { fail std.Malformed { at: i } }
+                    let .Some(hi) = hex_nibble(raw[i + 2]) else { fail std.Malformed { at: i + 2 } }
+                    let .Some(lo) = hex_nibble(raw[i + 3]) else { fail std.Malformed { at: i + 3 } }
+                    out.push((hi << 4) | lo)
+                    i += 4
+                    continue
+                }
+                _ => fail std.Malformed { at: i }
+            }
+        }
+        if b == '0' && i + 1 < raw.len() && (raw[i + 1] == 'x' || raw[i + 1] == 'X') {
+            i += 2
+        }
+        if i + 1 >= raw.len() {
+            fail std.Malformed { at: i }
+        }
+        let .Some(hi) = hex_nibble(raw[i]) else { fail std.Malformed { at: i } }
+        let .Some(lo) = hex_nibble(raw[i + 1]) else { fail std.Malformed { at: i + 1 } }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    out
+}
+
+// ============================================================================
+// Embedded Checksum & CRC Suite (XOR8, SUM8, CRC-8 Maxim, CRC-16 Modbus, CRC-16 XMODEM, CRC-32)
+// ============================================================================
+
+pub fn checksum_xor8(data: [u8]) -> u8 {
+    let acc: u8 = 0
+    for b in data {
+        acc = acc ^ b
+    }
+    acc
+}
+
+@overflow(wrap)
+pub fn checksum_sum8(data: [u8]) -> u8 {
+    let acc: u8 = 0
+    for b in data {
+        acc += b
+    }
+    acc
+}
+
+/// CRC-16/MODBUS (polynomial 0x8005 reflected 0xA001, init 0xFFFF).
+pub fn crc16_modbus(data: [u8]) -> u16 {
+    let crc: u16 = 0xFFFF
+    for b in data {
+        crc = crc ^ b.to_u16()
+        for _ in 0..8u64 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xA001
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc
+}
+
+/// CRC-16/XMODEM (CCITT polynomial 0x1021, init 0x0000).
+pub fn crc16_xmodem(data: [u8]) -> u16 {
+    let crc: u16 = 0
+    for b in data {
+        crc = crc ^ (b.to_u16() << 8)
+        for _ in 0..8u64 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x1021
+            } else {
+                crc = crc << 1
+            }
+        }
+    }
+    crc
+}
+
+/// Standard IEEE 802.3 CRC-32 (polynomial 0xEDB88320 reflected).
+pub fn crc32_ieee(data: [u8]) -> u32 {
+    let crc: u32 = 0xFFFF_FFFF
+    for b in data {
+        crc = crc ^ b.to_u32()
+        for _ in 0..8u64 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Appends the selected wire checksum/CRC bytes to `payload` in protocol-standard byte order.
+pub fn append_checksum(mut payload: Vec<u8>, kind: TxChecksum) {
+    match kind {
+        .None => {}
+        .Xor8 => {
+            let c = checksum_xor8(payload.view_of())
+            payload.push(c)
+        }
+        .Sum8 => {
+            let c = checksum_sum8(payload.view_of())
+            payload.push(c)
+        }
+        .Crc8Maxim => {
+            let c = crc8_maxim(payload.view_of())
+            payload.push(c)
+        }
+        .Crc16Modbus => {
+            // Modbus RTU appends CRC-16 little-endian (low byte first)
+            let c = crc16_modbus(payload.view_of())
+            payload.push((c & 0xFF).to_u8())
+            payload.push(((c >> 8) & 0xFF).to_u8())
+        }
+        .Crc16Xmodem => {
+            // XMODEM appends CRC-16 big-endian (high byte first)
+            let c = crc16_xmodem(payload.view_of())
+            payload.push(((c >> 8) & 0xFF).to_u8())
+            payload.push((c & 0xFF).to_u8())
+        }
+        .Crc32 => {
+            let c = crc32_ieee(payload.view_of())
+            payload.push((c & 0xFF).to_u8())
+            payload.push(((c >> 8) & 0xFF).to_u8())
+            payload.push(((c >> 16) & 0xFF).to_u8())
+            payload.push(((c >> 24) & 0xFF).to_u8())
+        }
+    }
+}
+
+/// RealTerm-grade live packet decoder & CRC inspector report.
+@derive(Eq, Show, std.Json)
+pub struct PacketInspection {
+    pub byte_len: u64
+    pub hex: str
+    pub binary: str
+    pub decimal: str
+    pub escapes: str
+    pub xor8_hex: str
+    pub sum8_hex: str
+    pub crc8_hex: str
+    pub crc16_modbus_hex: str
+    pub crc16_xmodem_hex: str
+    pub crc32_hex: str
+    pub u16_le: Option<u16> = .None
+    pub u16_be: Option<u16> = .None
+    pub u32_le: Option<u32> = .None
+    pub u32_be: Option<u32> = .None
+}
+
+priv fn hex2(v: u8) -> str {
+    let b = std.bytes.Bytes.with_capacity(2)
+    push_hex_byte(mut b, v)
+    b.to_str() ?? ""
+}
+
+priv fn hex4(v: u16) -> str {
+    let b = std.bytes.Bytes.with_capacity(4)
+    push_hex_byte(mut b, ((v >> 8) & 0xFF).to_u8())
+    push_hex_byte(mut b, (v & 0xFF).to_u8())
+    b.to_str() ?? ""
+}
+
+priv fn hex8(v: u32) -> str {
+    let b = std.bytes.Bytes.with_capacity(8)
+    push_hex_u32(mut b, v)
+    b.to_str() ?? ""
+}
+
+/// Inspects any binary packet, computing all embedded radices, integer decodings, and CRCs.
+pub fn inspect_packet(data: [u8]) -> PacketInspection {
+    let u16_le: Option<u16> = if data.len() >= 2 {
+        .Some(data[0].to_u16() | (data[1].to_u16() << 8))
+    } else {
+        .None
+    }
+    let u16_be: Option<u16> = if data.len() >= 2 {
+        .Some((data[0].to_u16() << 8) | data[1].to_u16())
+    } else {
+        .None
+    }
+    let u32_le: Option<u32> = if data.len() >= 4 {
+        .Some(
+            data[0].to_u32()
+                | (data[1].to_u32() << 8)
+                | (data[2].to_u32() << 16)
+                | (data[3].to_u32() << 24),
+        )
+    } else {
+        .None
+    }
+    let u32_be: Option<u32> = if data.len() >= 4 {
+        .Some(
+            (data[0].to_u32() << 24)
+                | (data[1].to_u32() << 16)
+                | (data[2].to_u32() << 8)
+                | data[3].to_u32(),
+        )
+    } else {
+        .None
+    }
+
+    PacketInspection {
+        byte_len: data.len(),
+        hex: format_hex_inline(data),
+        binary: format_binary_bytes(data),
+        decimal: format_decimal_bytes(data),
+        escapes: format_control_escapes(data),
+        xor8_hex: hex2(checksum_xor8(data)),
+        sum8_hex: hex2(checksum_sum8(data)),
+        crc8_hex: hex2(crc8_maxim(data)),
+        crc16_modbus_hex: hex4(crc16_modbus(data)),
+        crc16_xmodem_hex: hex4(crc16_xmodem(data)),
+        crc32_hex: hex8(crc32_ieee(data)),
+        u16_le,
+        u16_be,
+        u32_le,
+        u32_be,
+    }
+}

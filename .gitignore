@@ -1,0 +1,6 @@
+/bloodline
+/target/
+*.log
+*.profdata
+*.profraw
+.blood/

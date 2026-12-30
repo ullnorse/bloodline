@@ -1,0 +1,641 @@
+namespace bloodline
+
+/// Serial data bit width.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum DataBits {
+    Five
+    Six
+    Seven
+    Eight
+}
+
+pub fn DataBits.as_u8(d: DataBits) -> u8 {
+    match d {
+        .Five => 5
+        .Six => 6
+        .Seven => 7
+        .Eight => 8
+    }
+}
+
+pub fn DataBits.label(d: DataBits) -> str {
+    match d {
+        .Five => "5"
+        .Six => "6"
+        .Seven => "7"
+        .Eight => "8"
+    }
+}
+
+pub fn DataBits.parse(s: str) -> DataBits fails { std.Malformed } {
+    match s.trim() {
+        "5" => .Five
+        "6" => .Six
+        "7" => .Seven
+        "8" => .Eight
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn DataBits.next(d: DataBits) -> DataBits {
+    match d {
+        .Five => .Six
+        .Six => .Seven
+        .Seven => .Eight
+        .Eight => .Five
+    }
+}
+
+/// Serial parity mode.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Parity {
+    None
+    Odd
+    Even
+}
+
+pub fn Parity.as_u8(p: Parity) -> u8 {
+    match p {
+        .None => 0
+        .Odd => 1
+        .Even => 2
+    }
+}
+
+pub fn Parity.short(p: Parity) -> str {
+    match p {
+        .None => "N"
+        .Odd => "O"
+        .Even => "E"
+    }
+}
+
+pub fn Parity.label(p: Parity) -> str {
+    match p {
+        .None => "None"
+        .Odd => "Odd"
+        .Even => "Even"
+    }
+}
+
+pub fn Parity.parse(s: str) -> Parity fails { std.Malformed } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "none" | "n" => .None
+        "odd" | "o" => .Odd
+        "even" | "e" => .Even
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn Parity.next(p: Parity) -> Parity {
+    match p {
+        .None => .Odd
+        .Odd => .Even
+        .Even => .None
+    }
+}
+
+/// Serial stop bits.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum StopBits {
+    One
+    Two
+}
+
+pub fn StopBits.as_u8(s: StopBits) -> u8 {
+    match s {
+        .One => 1
+        .Two => 2
+    }
+}
+
+pub fn StopBits.label(s: StopBits) -> str {
+    match s {
+        .One => "1"
+        .Two => "2"
+    }
+}
+
+pub fn StopBits.parse(s: str) -> StopBits fails { std.Malformed } {
+    match s.trim() {
+        "1" => .One
+        "2" => .Two
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn StopBits.next(s: StopBits) -> StopBits {
+    match s {
+        .One => .Two
+        .Two => .One
+    }
+}
+
+/// Serial flow control mode.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum FlowControl {
+    None
+    Software
+    Hardware
+}
+
+pub fn FlowControl.as_u8(f: FlowControl) -> u8 {
+    match f {
+        .None => 0
+        .Software => 1
+        .Hardware => 2
+    }
+}
+
+pub fn FlowControl.label(f: FlowControl) -> str {
+    match f {
+        .None => "None"
+        .Software => "XON/XOFF"
+        .Hardware => "RTS/CTS"
+    }
+}
+
+pub fn FlowControl.parse(s: str) -> FlowControl fails { std.Malformed } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "none" => .None
+        "software" | "xon" | "xonxoff" | "xon/xoff" => .Software
+        "hardware" | "rtscts" | "rts/cts" => .Hardware
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn FlowControl.next(f: FlowControl) -> FlowControl {
+    match f {
+        .None => .Software
+        .Software => .Hardware
+        .Hardware => .None
+    }
+}
+
+/// Line ending appended to transmitted text commands.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum LineEnding {
+    None
+    Lf
+    Cr
+    CrLf
+}
+
+pub fn LineEnding.bytes_str(le: LineEnding) -> str {
+    match le {
+        .None => ""
+        .Lf => "\n"
+        .Cr => "\r"
+        .CrLf => "\r\n"
+    }
+}
+
+pub fn LineEnding.label(le: LineEnding) -> str {
+    match le {
+        .None => "None"
+        .Lf => "+LF"
+        .Cr => "+CR"
+        .CrLf => "+CRLF"
+    }
+}
+
+pub fn LineEnding.parse(s: str) -> LineEnding fails { std.Malformed } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "none" | "" => .None
+        "lf" | "\\n" | "+lf" => .Lf
+        "cr" | "\\r" | "+cr" => .Cr
+        "crlf" | "\\r\\n" | "+crlf" => .CrLf
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn LineEnding.next(le: LineEnding) -> LineEnding {
+    match le {
+        .None => .Lf
+        .Lf => .Cr
+        .Cr => .CrLf
+        .CrLf => .None
+    }
+}
+
+/// Terminal output presentation mode (Text, Hex, HexDump, Control Escapes, Binary, Decimal).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ViewMode {
+    Text
+    Hex
+    HexDump
+    Escapes
+    Binary
+    Decimal
+}
+
+pub fn ViewMode.label(m: ViewMode) -> str {
+    match m {
+        .Text => "TEXT"
+        .Hex => "HEX"
+        .HexDump => "DUMP"
+        .Escapes => "ESC"
+        .Binary => "BIN"
+        .Decimal => "DEC"
+    }
+}
+
+pub fn ViewMode.next(m: ViewMode) -> ViewMode {
+    match m {
+        .Text => .Hex
+        .Hex => .HexDump
+        .HexDump => .Escapes
+        .Escapes => .Binary
+        .Binary => .Decimal
+        .Decimal => .Text
+    }
+}
+
+/// TX input parser mode (HTerm-inspired: ASCII text, pure Hex, or Mixed `0x02 "AT" \r\n`).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum TxInputMode {
+    Text
+    Hex
+    Mixed
+}
+
+pub fn TxInputMode.label(m: TxInputMode) -> str {
+    match m {
+        .Text => "TXT"
+        .Hex => "HEX"
+        .Mixed => "MIX"
+    }
+}
+
+pub fn TxInputMode.next(m: TxInputMode) -> TxInputMode {
+    match m {
+        .Text => .Hex
+        .Hex => .Mixed
+        .Mixed => .Text
+    }
+}
+
+/// Optional checksum/CRC automatically appended to transmitted packets (RealTerm/HTerm superpower).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum TxChecksum {
+    None
+    Xor8
+    Sum8
+    Crc8Maxim
+    Crc16Modbus
+    Crc16Xmodem
+    Crc32
+}
+
+pub fn TxChecksum.label(c: TxChecksum) -> str {
+    match c {
+        .None => "NoCRC"
+        .Xor8 => "+XOR8"
+        .Sum8 => "+SUM8"
+        .Crc8Maxim => "+CRC8"
+        .Crc16Modbus => "+MOD16"
+        .Crc16Xmodem => "+XMOD16"
+        .Crc32 => "+CRC32"
+    }
+}
+
+pub fn TxChecksum.next(c: TxChecksum) -> TxChecksum {
+    match c {
+        .None => .Xor8
+        .Xor8 => .Sum8
+        .Sum8 => .Crc8Maxim
+        .Crc8Maxim => .Crc16Modbus
+        .Crc16Modbus => .Crc16Xmodem
+        .Crc16Xmodem => .Crc32
+        .Crc32 => .None
+    }
+}
+
+/// Wire framing protocol for incoming bytes.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum FrameMode {
+    Line
+    Raw
+    Cobs
+    Slip
+    SyncBytes
+}
+
+pub fn FrameMode.label(f: FrameMode) -> str {
+    match f {
+        .Line => "Line"
+        .Raw => "Raw"
+        .Cobs => "COBS"
+        .Slip => "SLIP"
+        .SyncBytes => "Sync"
+    }
+}
+
+pub fn FrameMode.parse(s: str) -> FrameMode fails { std.Malformed } {
+    match std.text.ascii_lower_str(s.trim()) {
+        "line" => .Line
+        "raw" => .Raw
+        "cobs" => .Cobs
+        "slip" => .Slip
+        "sync" | "syncbytes" => .SyncBytes
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn FrameMode.next(f: FrameMode) -> FrameMode {
+    match f {
+        .Line => .Raw
+        .Raw => .Cobs
+        .Cobs => .Slip
+        .Slip => .SyncBytes
+        .SyncBytes => .Line
+    }
+}
+
+/// UI color theme.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ThemeKind {
+    Dark
+    Light
+}
+
+pub fn ThemeKind.toggle(t: ThemeKind) -> ThemeKind {
+    match t {
+        .Dark => .Light
+        .Light => .Dark
+    }
+}
+
+pub fn ThemeKind.label(t: ThemeKind) -> str {
+    match t {
+        .Dark => "Dark"
+        .Light => "Light"
+    }
+}
+
+/// Direction/origin of a terminal log entry.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum EntryDir {
+    Rx
+    Tx
+    Sys
+}
+
+pub fn EntryDir.tag(d: EntryDir) -> str {
+    match d {
+        .Rx => "RX"
+        .Tx => "TX"
+        .Sys => "SYS"
+    }
+}
+
+/// Hardware modem control & status line state.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub struct ModemLines {
+    pub dtr: bool = true
+    pub rts: bool = true
+    pub cts: bool = false
+    pub dsr: bool = false
+    pub dcd: bool = false
+    pub ri: bool = false
+}
+
+pub fn ModemLines.from_mask(mask: i32) -> ModemLines {
+    let m = mask.to_u32()
+    ModemLines {
+        dtr: (m & 1) != 0
+        rts: (m & 2) != 0
+        cts: (m & 4) != 0
+        dsr: (m & 8) != 0
+        dcd: (m & 16) != 0
+        ri: (m & 32) != 0
+    }
+}
+
+/// Metadata for a discovered serial port (hardware, USB topology by-id, TCP, or virtual).
+@derive(Eq, Show, std.Json)
+pub struct PortInfo {
+    pub path: str
+    pub kind: str = "tty"
+    pub vid_pid: str = ""
+    pub manufacturer: str = ""
+    pub product: str = ""
+    pub serial_number: str = ""
+    pub driver: str = ""
+    pub by_id: str = ""
+    pub by_path: str = ""
+    pub is_sim: bool = false
+}
+
+pub fn PortInfo.display_label(p: PortInfo) -> str {
+    if p.product.len() > 0 && p.vid_pid.len() > 0 {
+        "${p.path} (${p.product} [${p.vid_pid}])"
+    } else if p.product.len() > 0 {
+        "${p.path} (${p.product})"
+    } else if p.driver.len() > 0 {
+        "${p.path} [${p.driver}]"
+    } else {
+        p.path.clone()
+    }
+}
+
+/// Complete serial link configuration.
+@derive(Eq, Show, std.Json)
+pub struct SerialConfig {
+    pub port: str = "sim://esp32-telemetry"
+    pub baud_rate: u32 = 115_200
+    pub data_bits: DataBits = .Eight
+    pub parity: Parity = .None
+    pub stop_bits: StopBits = .One
+    pub flow_control: FlowControl = .None
+}
+
+pub fn SerialConfig.framing_code(c: SerialConfig) -> str {
+    "${c.data_bits.label()}-${c.parity.short()}-${c.stop_bits.label()}"
+}
+
+pub fn SerialConfig.summary(c: SerialConfig) -> str {
+    "${c.baud_rate} ${c.framing_code()} ${c.flow_control.label()}"
+}
+
+pub const STANDARD_BAUDS: [u32; 15] = [
+    300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
+    115200, 230400, 460800, 500000, 921600, 1000000, 2000000,
+]
+
+pub fn next_standard_baud(current: u32) -> u32 {
+    for i in 0..STANDARD_BAUDS.len() {
+        if STANDARD_BAUDS[i] == current {
+            let next_i = (i + 1) % STANDARD_BAUDS.len()
+            return STANDARD_BAUDS[next_i]
+        }
+    }
+    115_200
+}
+
+pub fn prev_standard_baud(current: u32) -> u32 {
+    for i in 0..STANDARD_BAUDS.len() {
+        if STANDARD_BAUDS[i] == current {
+            let prev_i = if i == 0 { STANDARD_BAUDS.len() - 1 } else { i - 1 }
+            return STANDARD_BAUDS[prev_i]
+        }
+    }
+    115_200
+}
+
+/// Typed serial port errors.
+@derive(Eq, Show)
+pub enum SerialError {
+    OpenFailed { port: str, errno: i32, detail: str }
+    NotConnected
+    Disconnected { detail: str }
+    IoFailed { errno: i32, detail: str }
+    InvalidConfig { detail: str }
+    Unsupported { detail: str }
+}
+
+/// Opaque handle to an open hardware, TCP, or simulated serial port.
+@derive(Copy, Eq, Hash, Show)
+pub struct PortHandle {
+    pub id: i32
+    pub is_sim: bool = false
+    pub is_tcp: bool = false
+}
+
+/// A single captured line/frame in the serial log.
+@derive(Eq, Show, std.Json)
+pub struct LogEntry {
+    pub seq: u64
+    pub ts_ms: u64
+    pub delta_ms: u64
+    pub dir: EntryDir
+    pub text: str
+    pub hex: str
+    pub raw_bytes: Vec<u8>
+    pub byte_len: u64
+    pub frame_tag: str = ""
+    pub highlight: str = ""
+}
+
+/// YAT-inspired automatic trigger / auto-responder / highlighter rule.
+@derive(Eq, Show, std.Json)
+pub struct TriggerRule {
+    pub name: str
+    pub pattern: str
+    pub is_regex: bool = true
+    pub enabled: bool = true
+    pub reply: str = ""
+    pub reply_is_hex: bool = false
+    pub reply_line_ending: LineEnding = .Lf
+    pub highlight: str = ""
+    pub hit_count: u64 = 0
+}
+
+pub fn default_triggers() -> Vec<TriggerRule> {
+    [
+        TriggerRule {
+            name: "Crash / Panic",
+            pattern: "(Guru Meditation|HardFault|PANIC|ERR:|ASSERT)",
+            is_regex: true,
+            enabled: true,
+            reply: "",
+            highlight: "err",
+        },
+        TriggerRule {
+            name: "Warning",
+            pattern: "(^W \\(|WARN|TIMEOUT|CRC:BAD)",
+            is_regex: true,
+            enabled: true,
+            reply: "",
+            highlight: "warn",
+        },
+        TriggerRule {
+            name: "Boot / Ready",
+            pattern: "(ESP-ROM|U-Boot|READY|OK:|POWERON_RESET)",
+            is_regex: true,
+            enabled: true,
+            reply: "",
+            highlight: "ok",
+        },
+        TriggerRule {
+            name: "Stop U-Boot Autoboot",
+            pattern: "Hit any key to stop autoboot",
+            is_regex: false,
+            enabled: false,
+            reply: "\r",
+            reply_is_hex: false,
+            reply_line_ending: .None,
+            highlight: "info",
+        },
+    ]
+}
+
+/// CoolTerm / YAT saved board connection profile.
+@derive(Eq, Show, std.Json)
+pub struct BoardProfile {
+    pub name: str
+    pub serial: SerialConfig
+    pub frame_mode: FrameMode = .Line
+    pub line_ending: LineEnding = .Lf
+    pub view_mode: ViewMode = .Text
+}
+
+pub fn default_profiles() -> Vec<BoardProfile> {
+    [
+        BoardProfile {
+            name: "ESP32-C6 Lab (Sim)",
+            serial: SerialConfig { port: "sim://esp32-telemetry", baud_rate: 115_200 },
+            frame_mode: .Line,
+            line_ending: .Lf,
+            view_mode: .Text,
+        },
+        BoardProfile {
+            name: "U-Boot + XMODEM (Sim)",
+            serial: SerialConfig { port: "sim://uboot-xmodem", baud_rate: 115_200 },
+            frame_mode: .Line,
+            line_ending: .Cr,
+            view_mode: .Text,
+        },
+        BoardProfile {
+            name: "COBS IMU Stream (Sim)",
+            serial: SerialConfig { port: "sim://cobs-sensor", baud_rate: 115_200 },
+            frame_mode: .Cobs,
+            line_ending: .None,
+            view_mode: .HexDump,
+        },
+        BoardProfile {
+            name: "Modbus RTU 9600 8E1",
+            serial: SerialConfig {
+                port: "/dev/ttyUSB0",
+                baud_rate: 9600,
+                data_bits: .Eight,
+                parity: .Even,
+                stop_bits: .One,
+                flow_control: .None,
+            },
+            frame_mode: .Raw,
+            line_ending: .None,
+            view_mode: .HexDump,
+        },
+    ]
+}
+
+/// User-defined quick-send macro button.
+@derive(Eq, Show, std.Json)
+pub struct MacroDef {
+    pub name: str
+    pub payload: str
+    pub is_hex: bool = false
+    pub line_ending: LineEnding = .Lf
+}
+
+pub fn default_macros() -> Vec<MacroDef> {
+    [
+        MacroDef { name: "HELP", payload: "help", is_hex: false, line_ending: .Lf },
+        MacroDef { name: "STATUS", payload: "status", is_hex: false, line_ending: .Lf },
+        MacroDef { name: "LED ON", payload: "led on", is_hex: false, line_ending: .Lf },
+        MacroDef { name: "LED OFF", payload: "led off", is_hex: false, line_ending: .Lf },
+        MacroDef { name: "PING", payload: "ping", is_hex: false, line_ending: .Lf },
+        MacroDef { name: "HEX PKT", payload: "AA 55 01 02 03 FF", is_hex: true, line_ending: .None },
+    ]
+}

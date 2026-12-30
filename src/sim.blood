@@ -1,0 +1,404 @@
+namespace bloodline
+
+/// Which simulated device is attached to a virtual `sim://` handle.
+@derive(Copy, Eq, Show)
+pub enum SimKind {
+    Esp32Telemetry
+    Loopback
+    CobsSensor
+    UbootXmodem
+}
+
+/// Deterministic virtual hardware device state.
+pub struct SimDevice {
+    pub kind: SimKind
+    pub lines: ModemLines
+    pub rx_queue: Vec<u8>
+    pub cmd_buf: std.bytes.Bytes
+    pub tick: u64 = 0
+    pub led_on: bool = false
+    pub rate_hz: u64 = 5
+    pub last_emit_ms: u64 = 0
+    pub prev_dtr: bool = true
+    pub prev_rts: bool = true
+    pub seq: u64 = 0
+    // U-Boot + XMODEM-CRC virtual receiver state
+    pub uboot_stopped: bool = false
+    pub xmodem_active: bool = false
+    pub xmodem_buf: Vec<u8>
+    pub xmodem_received: Vec<u8>
+    pub xmodem_blocks: u64 = 0
+}
+
+pub fn SimDevice.open(port: str) -> SimDevice fails { SerialError } {
+    let kind: SimKind = match port {
+        "sim://esp32-telemetry" => .Esp32Telemetry
+        "sim://loopback" => .Loopback
+        "sim://cobs-sensor" => .CobsSensor
+        "sim://uboot-xmodem" => .UbootXmodem
+        _ => fail SerialError.OpenFailed {
+            port: port.clone(),
+            errno: 2,
+            detail: "unknown virtual device (try sim://esp32-telemetry, sim://loopback, sim://cobs-sensor, sim://uboot-xmodem)",
+        }
+    }
+    let dev = SimDevice {
+        kind,
+        lines: ModemLines { dtr: true, rts: true, cts: true, dsr: true, dcd: true, ri: false },
+        rx_queue: [],
+        cmd_buf: std.bytes.Bytes.new(),
+        xmodem_buf: [],
+        xmodem_received: [],
+    }
+    dev.emit_boot_banner()
+    dev
+}
+
+priv fn push_str_bytes(mut q: Vec<u8>, s: str) {
+    let raw = std.bytes.of_str(s)
+    for b in raw {
+        q.push(b)
+    }
+}
+
+priv fn SimDevice.emit_boot_banner(mut d: SimDevice) {
+    match d.kind {
+        .Esp32Telemetry => {
+            push_str_bytes(mut d.rx_queue, "\x1b[36mESP-ROM:esp32c6-20220919\x1b[0m\r\n")
+            push_str_bytes(mut d.rx_queue, "\x1b[32mI (112) boot: BloodLine Virtual ESP32-C6 Sensor Node v2.4\x1b[0m\r\n")
+            push_str_bytes(mut d.rx_queue, "\x1b[32mI (148) imu: BME680 + INA219 ready (type 'help' for shell)\x1b[0m\r\n")
+        }
+        .Loopback => {
+            push_str_bytes(mut d.rx_queue, "[loopback ready — TX bytes echo straight back to RX]\r\n")
+        }
+        .CobsSensor => {
+            // Emit one initial COBS-framed telemetry packet immediately.
+            d.emit_cobs_packet()
+        }
+        .UbootXmodem => {
+            d.uboot_stopped = false
+            d.xmodem_active = false
+            d.xmodem_buf.clear()
+            d.xmodem_received.clear()
+            d.xmodem_blocks = 0
+            push_str_bytes(mut d.rx_queue, "\x1b[36mU-Boot 2026.10-bloodline (Dec 29 2026) Virtual ARM64 SoC\x1b[0m\r\n")
+            push_str_bytes(mut d.rx_queue, "DRAM:  512 MiB | Flash: 32 MiB QSPI | UART0 @ 115200 8N1\r\n")
+            push_str_bytes(mut d.rx_queue, "\x1b[33mHit any key to stop autoboot: 3\x1b[0m\r\n")
+        }
+    }
+}
+
+/// Deterministic smooth integer-derived float waveform without needing libc libm.
+/// Uses a fast triangle+parabolic sine approximation on phase in [0, 1000).
+priv fn approx_sin(phase_milli: u64) -> f64 {
+    let p = phase_milli % 1000
+    let x: f64 = if p < 500 {
+        (p.to_f64() / 250.0) - 1.0
+    } else {
+        3.0 - (p.to_f64() / 250.0)
+    }
+    // Bhaskara-like smooth cubic curve in [-1, 1]
+    let x2 = x * x
+    x * (1.5 - 0.5 * x2)
+}
+
+priv fn format_fixed_1(v: f64) -> str {
+    let neg = v < 0.0
+    let abs_v = if neg { 0.0 - v } else { v }
+    let scaled = (abs_v * 10.0 + 0.5).to_i64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    if neg { "-${whole}.${frac}" } else { "${whole}.${frac}" }
+}
+
+priv fn format_fixed_2(v: f64) -> str {
+    let neg = v < 0.0
+    let abs_v = if neg { 0.0 - v } else { v }
+    let scaled = (abs_v * 100.0 + 0.5).to_i64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    if neg { "-${whole}.${pad}${frac}" } else { "${whole}.${pad}${frac}" }
+}
+
+priv fn SimDevice.emit_cobs_packet(mut d: SimDevice) {
+    d.seq += 1
+    let s1 = approx_sin(d.seq * 37)
+    let temp_c100: u64 = (2400.0 + s1 * 350.0).to_u64()
+    let vbat_mv: u64 = (3920.0 + approx_sin(d.seq * 19 + 250) * 140.0).to_u64()
+    let payload: Vec<u8> = [
+        0xAA,
+        (d.seq & 0xFF).to_u8(),
+        ((temp_c100 >> 8) & 0xFF).to_u8(),
+        (temp_c100 & 0xFF).to_u8(),
+        ((vbat_mv >> 8) & 0xFF).to_u8(),
+        (vbat_mv & 0xFF).to_u8(),
+    ]
+    let crc = crc8_maxim(payload.view_of())
+    payload.push(crc)
+    let framed = cobs_encode(payload.view_of())
+    for b in framed {
+        d.rx_queue.push(b)
+    }
+    d.rx_queue.push(0)
+}
+
+/// Steps the simulator forward to `now_ms`, generating periodic telemetry if due.
+pub fn SimDevice.step(mut d: SimDevice, now_ms: u64) {
+    if d.kind is .Loopback {
+        return
+    }
+    let interval_ms: u64 = if d.rate_hz == 0 { 1000 } else { 1000 / d.rate_hz }
+    if d.last_emit_ms != 0 && now_ms < d.last_emit_ms + interval_ms {
+        return
+    }
+    d.last_emit_ms = now_ms
+    d.tick += 1
+
+    match d.kind {
+        .Esp32Telemetry => {
+            let t_phase = d.tick * 45
+            let h_phase = d.tick * 23 + 170
+            let v_phase = d.tick * 13 + 420
+            let temp = 24.5 + approx_sin(t_phase) * 3.8 + approx_sin(t_phase * 3) * 0.4
+            let hum = 58.0 + approx_sin(h_phase) * 9.5
+            let vbat = 3.92 + approx_sin(v_phase) * 0.14
+            let rssi_f = -54.0 + approx_sin(d.tick * 61) * 8.0
+            let line = "temp:${format_fixed_1(temp)} hum:${format_fixed_1(hum)} vbat:${format_fixed_2(vbat)} rssi:${format_fixed_1(rssi_f)}\r\n"
+            push_str_bytes(mut d.rx_queue, line)
+            if d.tick % 20 == 0 {
+                let led_txt = if d.led_on { "ON" } else { "OFF" }
+                push_str_bytes(mut d.rx_queue, "\x1b[33mW (${now_ms}) health: heap_free 184320 B | led ${led_txt} | seq #${d.tick}\x1b[0m\r\n")
+            }
+        }
+        .CobsSensor => {
+            d.emit_cobs_packet()
+        }
+        .UbootXmodem => {
+            if d.xmodem_active {
+                // Receiver polls with 'C' until sender starts block 1
+                if d.xmodem_blocks == 0 && d.xmodem_buf.is_empty() {
+                    d.rx_queue.push(XM_CRC_REQ)
+                }
+            }
+        }
+        .Loopback => {}
+    }
+}
+
+priv fn SimDevice.handle_shell_cmd(mut d: SimDevice, raw_line: str) {
+    let cmd = raw_line.trim()
+    if cmd.is_empty() { return }
+    let low = std.text.ascii_lower_str(cmd)
+
+    if low == "help" || low == "?" {
+        push_str_bytes(mut d.rx_queue, "\x1b[36m[esp32] commands: help | status | ping | led on | led off | rate <1..20> | burst | hex | reboot\x1b[0m\r\n")
+    } else if low == "ping" {
+        push_str_bytes(mut d.rx_queue, "\x1b[32mPONG (tick #${d.tick})\x1b[0m\r\n")
+    } else if low == "status" {
+        let led_s = if d.led_on { "ON" } else { "OFF" }
+        push_str_bytes(mut d.rx_queue, "\x1b[32m[status] ESP32-C6 | ${d.rate_hz}Hz | led ${led_s} | dtr ${d.lines.dtr} | rts ${d.lines.rts} | tick #${d.tick}\x1b[0m\r\n")
+    } else if low == "led on" {
+        d.led_on = true
+        push_str_bytes(mut d.rx_queue, "\x1b[32mOK: GPIO8 LED -> ON\x1b[0m\r\n")
+    } else if low == "led off" {
+        d.led_on = false
+        push_str_bytes(mut d.rx_queue, "\x1b[33mOK: GPIO8 LED -> OFF\x1b[0m\r\n")
+    } else if low == "reboot" || low == "reset" {
+        d.tick = 0
+        push_str_bytes(mut d.rx_queue, "\x1b[31mrst:0x3 (SW_RESET) rebooting...\x1b[0m\r\n")
+        d.emit_boot_banner()
+    } else if low == "burst" {
+        for _ in 0..8u64 {
+            d.last_emit_ms = 0
+            d.step(d.tick * 50)
+        }
+    } else if low == "hex" {
+        let sample: [u8; 16] = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04, 0x42, 0x4C, 0x4F, 0x4F, 0x44, 0x21, 0x0D, 0x0A]
+        for b in sample {
+            d.rx_queue.push(b)
+        }
+    } else if low.starts_with("rate ") {
+        let arg = cmd[5..].trim()
+        let parsed = std.num.parse_u64(arg) ?? 0
+        if parsed >= 1 && parsed <= 20 {
+            d.rate_hz = parsed
+            push_str_bytes(mut d.rx_queue, "\x1b[32mOK: telemetry rate=${parsed}Hz\x1b[0m\r\n")
+        } else {
+            push_str_bytes(mut d.rx_queue, "\x1b[31mERR: rate must be 1..20\x1b[0m\r\n")
+        }
+    } else {
+        push_str_bytes(mut d.rx_queue, "\x1b[35m[esp32] echo: ${cmd}\x1b[0m\r\n")
+    }
+}
+
+pub fn SimDevice.write_tx(mut d: SimDevice, data: [u8]) -> u64 {
+    match d.kind {
+        .Loopback => {
+            for b in data {
+                d.rx_queue.push(b)
+            }
+            data.len()
+        }
+        .CobsSensor => {
+            // Echo back an ACK frame
+            for b in data {
+                d.rx_queue.push(b)
+            }
+            data.len()
+        }
+        .Esp32Telemetry => {
+            for b in data {
+                if b == '\n' || b == '\r' {
+                    if !d.cmd_buf.is_empty() {
+                        let line = std.bytes.to_str(d.cmd_buf.view_of()) ?? ""
+                        d.cmd_buf.clear()
+                        d.handle_shell_cmd(line)
+                    }
+                } else if d.cmd_buf.len() < 256 {
+                    d.cmd_buf.push_byte(b)
+                }
+            }
+            data.len()
+        }
+        .UbootXmodem => {
+            d.handle_uboot_tx(data)
+            data.len()
+        }
+    }
+}
+
+priv fn SimDevice.handle_uboot_tx(mut d: SimDevice, data: [u8]) {
+    if d.xmodem_active {
+        for b in data {
+            if d.xmodem_buf.is_empty() && b == XM_EOT {
+                d.rx_queue.push(XM_ACK)
+                d.xmodem_active = false
+                let info = inspect_packet(d.xmodem_received.view_of())
+                push_str_bytes(mut d.rx_queue, "\r\n\x1b[32m## Total Size = ${d.xmodem_received.len()} Bytes (${d.xmodem_blocks} XMODEM blocks) CRC32=0x${info.crc32_hex} OK\x1b[0m\r\nU-Boot> ")
+                continue
+            }
+            if d.xmodem_buf.is_empty() && b == XM_CAN {
+                d.xmodem_active = false
+                d.xmodem_buf.clear()
+                push_str_bytes(mut d.rx_queue, "\r\n\x1b[31m## XMODEM aborted by host\x1b[0m\r\nU-Boot> ")
+                continue
+            }
+            d.xmodem_buf.push(b)
+            let want_len: u64 = if d.xmodem_buf[0] == XM_STX { 1029 } else if d.xmodem_buf[0] == XM_SOH { 133 } else { 0 }
+            if want_len == 0 {
+                d.xmodem_buf.clear()
+                d.rx_queue.push(XM_NAK)
+            } else if d.xmodem_buf.len() >= want_len {
+                let raw = std.mem.take(mut d.xmodem_buf)
+                let verified = try { xmodem_verify_block(raw.view_of())? } catch {
+                    std.Malformed { .. } => {
+                        d.rx_queue.push(XM_NAK)
+                        continue
+                    }
+                }
+                let (_, payload) = verified
+                for pb in payload {
+                    d.xmodem_received.push(pb)
+                }
+                d.xmodem_blocks += 1
+                d.rx_queue.push(XM_ACK)
+            }
+        }
+        return
+    }
+
+    if !d.uboot_stopped {
+        d.uboot_stopped = true
+        push_str_bytes(mut d.rx_queue, "\x1b[32mAutoboot interrupted.\x1b[0m\r\nU-Boot> ")
+        return
+    }
+
+    for b in data {
+        if b == '\n' || b == '\r' {
+            if !d.cmd_buf.is_empty() {
+                let line = std.bytes.to_str(d.cmd_buf.view_of()) ?? ""
+                d.cmd_buf.clear()
+                d.handle_uboot_cmd(line)
+            } else {
+                push_str_bytes(mut d.rx_queue, "U-Boot> ")
+            }
+        } else if d.cmd_buf.len() < 256 {
+            d.cmd_buf.push_byte(b)
+        }
+    }
+}
+
+priv fn SimDevice.handle_uboot_cmd(mut d: SimDevice, raw: str) {
+    let cmd = std.text.ascii_lower_str(raw.trim())
+    if cmd == "help" || cmd == "?" {
+        push_str_bytes(mut d.rx_queue, "U-Boot commands: help | bdinfo | env | loadx | loady | reset\r\nU-Boot> ")
+    } else if cmd == "bdinfo" {
+        push_str_bytes(mut d.rx_queue, "arch=arm64 dram=0x40000000..0x60000000 baudrate=115200\r\nU-Boot> ")
+    } else if cmd == "env" || cmd == "printenv" {
+        push_str_bytes(mut d.rx_queue, "bootdelay=3\r\nloadaddr=0x42000000\r\nbootcmd=run flashboot\r\nU-Boot> ")
+    } else if cmd.starts_with("loadx") || cmd.starts_with("loady") {
+        d.xmodem_active = true
+        d.xmodem_buf.clear()
+        d.xmodem_received.clear()
+        d.xmodem_blocks = 0
+        push_str_bytes(mut d.rx_queue, "## Ready for binary (XMODEM-CRC) download to 0x42000000...\r\n")
+        d.rx_queue.push(XM_CRC_REQ)
+    } else if cmd == "reset" {
+        push_str_bytes(mut d.rx_queue, "\x1b[31mresetting ...\x1b[0m\r\n")
+        d.emit_boot_banner()
+    } else {
+        push_str_bytes(mut d.rx_queue, "Unknown command '${raw.trim()}' - try 'help'\r\nU-Boot> ")
+    }
+}
+
+pub fn SimDevice.read_rx(mut d: SimDevice, max_bytes: u64) -> Vec<u8> {
+    if d.rx_queue.is_empty() || max_bytes == 0 {
+        return []
+    }
+    let take_n = if d.rx_queue.len() < max_bytes { d.rx_queue.len() } else { max_bytes }
+    let out: Vec<u8> = Vec.with_capacity(take_n)
+    for i in 0..take_n {
+        out.push(d.rx_queue[i])
+    }
+    if take_n == d.rx_queue.len() {
+        d.rx_queue.clear()
+    } else {
+        let rest: Vec<u8> = Vec.with_capacity(d.rx_queue.len() - take_n)
+        for i in take_n..d.rx_queue.len() {
+            rest.push(d.rx_queue[i])
+        }
+        d.rx_queue = rest
+    }
+    out
+}
+
+pub fn SimDevice.set_dtr(mut d: SimDevice, high: bool) {
+    d.prev_dtr = d.lines.dtr
+    d.lines.dtr = high
+    d.lines.dsr = high
+}
+
+pub fn SimDevice.set_rts(mut d: SimDevice, high: bool) {
+    let was_high = d.lines.rts
+    d.prev_rts = was_high
+    d.lines.rts = high
+    d.lines.cts = high
+    // Detect classic ESP32 EN/RTS falling-then-rising hardware reset edge!
+    if !was_high && high && d.kind is .Esp32Telemetry {
+        d.tick = 0
+        push_str_bytes(mut d.rx_queue, "\r\n\x1b[31mrst:0x1 (POWERON_RESET via DTR/RTS pulse)\x1b[0m\r\n")
+        d.emit_boot_banner()
+    }
+}
+
+pub fn SimDevice.send_break(mut d: SimDevice) {
+    if d.kind is .Esp32Telemetry {
+        push_str_bytes(mut d.rx_queue, "\x1b[33m[esp32] UART BREAK received\x1b[0m\r\n")
+    }
+}
+
+pub fn SimDevice.flush(mut d: SimDevice) {
+    d.rx_queue.clear()
+    d.cmd_buf.clear()
+}

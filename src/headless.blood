@@ -1,0 +1,214 @@
+namespace bloodline
+
+priv fn write_stdout(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodline: stdout write error")
+    }
+}
+
+/// Formats and prints all discovered physical and virtual serial ports (`bloodline --list`).
+pub fn run_list_ports() -> u8 needs { SerialBus, std.sys.Stdio } {
+    let ports = SerialBus.list_ports()
+    if ports.is_empty() {
+        write_stdout("No serial ports discovered.\n")
+        return 0
+    }
+    write_stdout("PORT                      TYPE      VID:PID    DRIVER       DESCRIPTION\n")
+    write_stdout("--------------------------------------------------------------------------------\n")
+    for p in ports {
+        let vid = if p.vid_pid.is_empty() { "-" } else { p.vid_pid.clone() }
+        let drv = if p.driver.is_empty() { "-" } else { p.driver.clone() }
+        let desc = if !p.product.is_empty() && !p.manufacturer.is_empty() {
+            "${p.manufacturer} — ${p.product}"
+        } else if !p.product.is_empty() {
+            p.product.clone()
+        } else {
+            "Serial port"
+        }
+        write_stdout("${pad_right(p.path, 25)} ${pad_right(p.kind, 9)} ${pad_right(vid, 10)} ${pad_right(drv, 12)} ${desc}\n")
+    }
+    0
+}
+
+priv fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(width)
+    out.push_str(s)
+    let rem = width - s.len()
+    for _ in 0..rem {
+        out.push_byte(' ')
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Scriptable headless CLI monitor (`bloodline --headless`).
+pub fn run_headless(cfg: AppConfig, opts: CliOptions) -> u8 needs {
+    SerialBus,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Signals,
+} {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let sess = Session.new(cfg, now_ms)
+    if opts.filter_query is .Some(q) {
+        sess.filter.set_query(q)
+    }
+
+    if !sess.connect() {
+        std.sys.Stdio.eprintln("bloodline: ${sess.last_error}")
+        return 1
+    }
+
+    let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
+        e => {
+            std.sys.Stdio.eprintln("bloodline: signal watcher failed: $e")
+            sess.disconnect()
+            return 1
+        }
+    }
+    defer { std.sys.Signals.close(move signals) ?? () }
+
+    std.sys.Stdio.eprintln("bloodline headless: ${sess.cfg.serial.port} (${sess.cfg.serial.summary()}, ${sess.cfg.frame_mode.label()})")
+
+    let printed_seq: u64 = 0
+    let emitted_rx: u64 = 0
+    let limit = opts.max_lines ?? 0
+
+    loop {
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) {
+            break
+        }
+        let _ = sess.poll_rx(40)
+        for e in sess.entries {
+            if e.seq <= printed_seq {
+                continue
+            }
+            printed_seq = e.seq
+            if !sess.filter.matches_entry(e) {
+                continue
+            }
+            let ts = if sess.cfg.timestamps { "[${format_ts_ms(e.ts_ms)}] " } else { "" }
+            let tag = if e.frame_tag.is_empty() || e.frame_tag == e.dir.tag() { "" } else { "[${e.frame_tag}] " }
+            match sess.cfg.view_mode {
+                .Text => {
+                    write_stdout("${ts}[${e.dir.tag()}] ${tag}${e.text}\n")
+                }
+                _ => {
+                    let body = format_entry_body(e, sess.cfg.view_mode)
+                    write_stdout("${ts}[${e.dir.tag()}] ${tag}${body}\n")
+                }
+            }
+            if e.dir is .Rx {
+                emitted_rx += 1
+                if limit > 0 && emitted_rx >= limit {
+                    break
+                }
+            }
+        }
+        if limit > 0 && emitted_rx >= limit {
+            break
+        }
+        if sess.cfg.serial.port.starts_with("sim://") {
+            std.sys.Clock.sleep(std.time.millis(30))
+        }
+    }
+
+    if opts.log_path is .Some(lp) && !lp.is_empty() {
+        let fmt = if lp.ends_with(".csv") {
+            "csv"
+        } else if lp.ends_with(".jsonl") {
+            "jsonl"
+        } else {
+            "log"
+        }
+        let _ = try {
+            sess.save_export(lp, fmt)?
+            std.sys.Stdio.eprintln("bloodline: saved capture to ${lp}")
+        } catch {
+            e => std.sys.Stdio.eprintln("bloodline: failed to save ${lp}: $e")
+        }
+    }
+
+    sess.disconnect()
+    0
+}
+
+/// Runs a sandboxed Lua 5.1 serial automation script from `--script <file>` or `--eval <code>`.
+pub fn run_script_cli(cfg: AppConfig, opts: CliOptions) -> u8 needs {
+    SerialBus,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    let source: str = if opts.eval_lua is .Some(code) {
+        code.clone()
+    } else if opts.script_path is .Some(path) {
+        try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bloodline: cannot read script '${path}' (I/O error)")
+                return 1
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("bloodline: script '${path}' is not valid UTF-8")
+                return 1
+            }
+        }
+    } else {
+        std.sys.Stdio.eprintln("bloodline: --script or --eval requires Lua source")
+        return 2
+    }
+
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let sess = Session.new(cfg, now_ms)
+    if opts.auto_connect && !sess.cfg.serial.port.is_empty() {
+        if !sess.connect() {
+            std.sys.Stdio.eprintln("bloodline: ${sess.last_error}")
+            return 1
+        }
+    }
+
+    let res = sess.run_script(source)
+    for ln in res.logs {
+        write_stdout("${ln}\n")
+    }
+    if !res.error.is_empty() {
+        std.sys.Stdio.eprintln("bloodline: ${res.error}")
+    }
+    sess.disconnect()
+    if res.ok { 0 } else { 1 }
+}
+
+/// Sends a binary file over an open serial/TCP/sim link using XMODEM-CRC or XMODEM-1K.
+pub fn run_xmodem_cli(cfg: AppConfig, opts: CliOptions) -> u8 needs {
+    SerialBus,
+    std.sys.Clock,
+    std.sys.Fs,
+    std.sys.Stdio,
+} {
+    let .Some(path) = opts.xmodem_path else {
+        std.sys.Stdio.eprintln("bloodline: --xmodem requires a file path")
+        return 2
+    }
+    let data = try { std.sys.Fs.read(path)? } catch {
+        e => {
+            std.sys.Stdio.eprintln("bloodline: failed to read '${path}': $e")
+            return 1
+        }
+    }
+
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let sess = Session.new(cfg, now_ms)
+    if !sess.connect() {
+        std.sys.Stdio.eprintln("bloodline: ${sess.last_error}")
+        return 1
+    }
+    let rep = sess.send_xmodem(data.view_of(), opts.xmodem_1k)
+    write_stdout("${rep.message}\n")
+    sess.disconnect()
+    if rep.ok { 0 } else { 1 }
+}

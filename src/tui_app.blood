@@ -1,0 +1,1040 @@
+namespace bloodline
+
+/// Messages dispatched by TUI buttons, clicks, and background events.
+@derive(Copy, Eq, Show)
+pub enum TuiMsg {
+    ToggleConnect
+    RefreshPorts
+    PrevPort
+    NextPort
+    PrevBaud
+    NextBaud
+    CycleDataBits
+    CycleParity
+    CycleStopBits
+    CycleFlow
+    CycleFrame
+    CycleView
+    CycleLineEnd
+    ToggleTheme
+    ToggleTimestamps
+    ToggleAutoScroll
+    ToggleAutoReconnect
+    TogglePause
+    TogglePlotter
+    ToggleSidebar
+    ToggleTxHex
+    CycleTxMode
+    CycleTxChecksum
+    ToggleFilterBar
+    ToggleFilterRegex
+    ToggleDtr
+    ToggleRts
+    PulseReset
+    SendBreak
+    SendNow
+    ClearLog
+    ClearPlot
+    TogglePlotPause
+    ToggleChannel(u64)
+    FireMacro(u64)
+    ExportLog
+    ExportCsv
+    SaveConfig
+    ToggleHelp
+    ScrollUp
+    ScrollDown
+    ScrollBottom
+    Quit
+}
+
+/// Visual color palette for the BloodLine TUI (Dark Obsidian & Daylight Light).
+priv struct TuiPalette {
+    bg: ui.tokens.PackedColor
+    panel: ui.tokens.PackedColor
+    panel_alt: ui.tokens.PackedColor
+    border: ui.tokens.PackedColor
+    border_hi: ui.tokens.PackedColor
+    fg: ui.tokens.PackedColor
+    dim: ui.tokens.PackedColor
+    brand: ui.tokens.PackedColor
+    ok: ui.tokens.PackedColor
+    warn: ui.tokens.PackedColor
+    err: ui.tokens.PackedColor
+    rx: ui.tokens.PackedColor
+    tx: ui.tokens.PackedColor
+    sys: ui.tokens.PackedColor
+    plot_grid: ui.tokens.PackedColor
+    ch0: ui.tokens.PackedColor
+    ch1: ui.tokens.PackedColor
+    ch2: ui.tokens.PackedColor
+    ch3: ui.tokens.PackedColor
+}
+
+priv fn palette_for(theme: ThemeKind) -> TuiPalette {
+    match theme {
+        .Dark => TuiPalette {
+            bg: ui.tokens.PackedColor.hex(0x0D1117),
+            panel: ui.tokens.PackedColor.hex(0x131922),
+            panel_alt: ui.tokens.PackedColor.hex(0x1B2330),
+            border: ui.tokens.PackedColor.hex(0x303B4C),
+            border_hi: ui.tokens.PackedColor.hex(0xE11D48),
+            fg: ui.tokens.PackedColor.hex(0xE6EDF3),
+            dim: ui.tokens.PackedColor.hex(0x7D8590),
+            brand: ui.tokens.PackedColor.hex(0xF43F5E),
+            ok: ui.tokens.PackedColor.hex(0x3FB950),
+            warn: ui.tokens.PackedColor.hex(0xE3B341),
+            err: ui.tokens.PackedColor.hex(0xF85149),
+            rx: ui.tokens.PackedColor.hex(0x58D1EB),
+            tx: ui.tokens.PackedColor.hex(0xF6B73C),
+            sys: ui.tokens.PackedColor.hex(0xB392F0),
+            plot_grid: ui.tokens.PackedColor.hex(0x38BDF8),
+            ch0: ui.tokens.PackedColor.hex(0xF43F5E),
+            ch1: ui.tokens.PackedColor.hex(0x38BDF8),
+            ch2: ui.tokens.PackedColor.hex(0x34D399),
+            ch3: ui.tokens.PackedColor.hex(0xFBBF24),
+        }
+        .Light => TuiPalette {
+            bg: ui.tokens.PackedColor.hex(0xF6F8FA),
+            panel: ui.tokens.PackedColor.hex(0xFFFFFF),
+            panel_alt: ui.tokens.PackedColor.hex(0xEAEEF2),
+            border: ui.tokens.PackedColor.hex(0xC8D1DA),
+            border_hi: ui.tokens.PackedColor.hex(0xBE123C),
+            fg: ui.tokens.PackedColor.hex(0x1F2328),
+            dim: ui.tokens.PackedColor.hex(0x656D76),
+            brand: ui.tokens.PackedColor.hex(0xBE123C),
+            ok: ui.tokens.PackedColor.hex(0x1A7F37),
+            warn: ui.tokens.PackedColor.hex(0x9A6700),
+            err: ui.tokens.PackedColor.hex(0xCF222E),
+            rx: ui.tokens.PackedColor.hex(0x0969DA),
+            tx: ui.tokens.PackedColor.hex(0xBC4C00),
+            sys: ui.tokens.PackedColor.hex(0x8250DF),
+            plot_grid: ui.tokens.PackedColor.hex(0x0969DA),
+            ch0: ui.tokens.PackedColor.hex(0xBE123C),
+            ch1: ui.tokens.PackedColor.hex(0x0969DA),
+            ch2: ui.tokens.PackedColor.hex(0x1A7F37),
+            ch3: ui.tokens.PackedColor.hex(0x9A6700),
+        }
+    }
+}
+
+priv fn channel_color(pal: TuiPalette, idx: u64) -> ui.tokens.PackedColor {
+    match idx % 4 {
+        0 => pal.ch0
+        1 => pal.ch1
+        2 => pal.ch2
+        _ => pal.ch3
+    }
+}
+
+/// Complete mutable state of the native Blood TUI.
+pub struct TuiState {
+    pub session: Session
+    pub config_path: str
+    pub tx_input: tui.TextInputState
+    pub filter_input: tui.TextInputState
+    pub filter_focused: bool = false
+    pub show_filter_bar: bool = false
+    pub show_help: bool = false
+    pub scroll_from_bottom: u64 = 0
+    pub toast: str = ""
+    pub cols: u16 = 120
+    pub rows: u16 = 36
+}
+
+pub fn TuiState.new(cfg: AppConfig, config_path: str, now_ms: u64) -> TuiState {
+    TuiState {
+        session: Session.new(cfg, now_ms),
+        config_path: config_path.clone(),
+        tx_input: tui.TextInputState.single_line(),
+        filter_input: tui.TextInputState.single_line(),
+    }
+}
+
+priv fn current_port_index(s: Session) -> u64 {
+    for i in 0..s.ports.len() {
+        if s.ports[i].path == s.cfg.serial.port {
+            return i
+        }
+    }
+    0
+}
+
+priv fn current_port_meta(s: Session) -> str {
+    for p in s.ports {
+        if p.path == s.cfg.serial.port {
+            if !p.product.is_empty() && !p.vid_pid.is_empty() {
+                return "${p.product} [${p.vid_pid}]"
+            } else if !p.product.is_empty() {
+                return p.product.clone()
+            } else if !p.driver.is_empty() {
+                return "driver: ${p.driver}"
+            }
+        }
+    }
+    "manual device path"
+}
+
+/// Handles a TUI message against the live `SerialBus` + `Fs` + `Clock` effects.
+pub fn tui_handle_msg(mut st: TuiState, msg: TuiMsg) -> tui.Action needs { SerialBus, std.sys.Fs, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    st.toast = ""
+    match msg {
+        .ToggleConnect => {
+            if st.session.status is .Connected || st.session.status is .Reconnecting {
+                st.session.disconnect()
+            } else {
+                let _ = st.session.connect()
+            }
+            .Redraw
+        }
+        .RefreshPorts => {
+            st.session.refresh_ports()
+            st.toast = "found ${st.session.ports.len()} ports"
+            .Redraw
+        }
+        .PrevPort => {
+            if !st.session.ports.is_empty() {
+                let idx = current_port_index(st.session)
+                let prev = if idx == 0 { st.session.ports.len() - 1 } else { idx - 1 }
+                st.session.cfg.serial.port = st.session.ports[prev].path.clone()
+            }
+            .Redraw
+        }
+        .NextPort => {
+            if !st.session.ports.is_empty() {
+                let idx = current_port_index(st.session)
+                let next = (idx + 1) % st.session.ports.len()
+                st.session.cfg.serial.port = st.session.ports[next].path.clone()
+            }
+            .Redraw
+        }
+        .PrevBaud => {
+            st.session.cfg.serial.baud_rate = prev_standard_baud(st.session.cfg.serial.baud_rate)
+            .Redraw
+        }
+        .NextBaud => {
+            st.session.cfg.serial.baud_rate = next_standard_baud(st.session.cfg.serial.baud_rate)
+            .Redraw
+        }
+        .CycleDataBits => {
+            st.session.cfg.serial.data_bits = st.session.cfg.serial.data_bits.next()
+            .Redraw
+        }
+        .CycleParity => {
+            st.session.cfg.serial.parity = st.session.cfg.serial.parity.next()
+            .Redraw
+        }
+        .CycleStopBits => {
+            st.session.cfg.serial.stop_bits = st.session.cfg.serial.stop_bits.next()
+            .Redraw
+        }
+        .CycleFlow => {
+            st.session.cfg.serial.flow_control = st.session.cfg.serial.flow_control.next()
+            .Redraw
+        }
+        .CycleFrame => {
+            let next_f = st.session.cfg.frame_mode.next()
+            st.session.cfg.frame_mode = next_f
+            st.session.framer.set_mode(next_f)
+            st.toast = "framing: ${next_f.label()}"
+            .Redraw
+        }
+        .CycleView => {
+            st.session.cfg.view_mode = st.session.cfg.view_mode.next()
+            .Redraw
+        }
+        .CycleLineEnd => {
+            st.session.cfg.line_ending = st.session.cfg.line_ending.next()
+            .Redraw
+        }
+        .ToggleTheme => {
+            st.session.cfg.theme = st.session.cfg.theme.toggle()
+            .Redraw
+        }
+        .ToggleTimestamps => {
+            st.session.cfg.timestamps = !st.session.cfg.timestamps
+            .Redraw
+        }
+        .ToggleAutoScroll => {
+            st.session.cfg.auto_scroll = !st.session.cfg.auto_scroll
+            if st.session.cfg.auto_scroll {
+                st.scroll_from_bottom = 0
+            }
+            .Redraw
+        }
+        .ToggleAutoReconnect => {
+            st.session.cfg.auto_reconnect = !st.session.cfg.auto_reconnect
+            .Redraw
+        }
+        .TogglePause => {
+            st.session.paused = !st.session.paused
+            .Redraw
+        }
+        .TogglePlotter => {
+            st.session.cfg.show_plotter = !st.session.cfg.show_plotter
+            .Redraw
+        }
+        .ToggleSidebar => {
+            st.session.cfg.show_sidebar = !st.session.cfg.show_sidebar
+            .Redraw
+        }
+        .ToggleTxHex => {
+            st.session.tx_input_mode = st.session.tx_input_mode.next()
+            st.session.tx_hex_mode = st.session.tx_input_mode is .Hex
+            st.toast = "TX mode: ${st.session.tx_input_mode.label()}"
+            .Redraw
+        }
+        .CycleTxMode => {
+            st.session.tx_input_mode = st.session.tx_input_mode.next()
+            st.session.tx_hex_mode = st.session.tx_input_mode is .Hex
+            st.toast = "TX mode: ${st.session.tx_input_mode.label()}"
+            .Redraw
+        }
+        .CycleTxChecksum => {
+            st.session.tx_checksum = st.session.tx_checksum.next()
+            st.toast = "TX checksum: ${st.session.tx_checksum.label()}"
+            .Redraw
+        }
+        .ToggleFilterBar => {
+            st.show_filter_bar = !st.show_filter_bar
+            st.filter_focused = st.show_filter_bar
+            if !st.show_filter_bar {
+                st.filter_input.clear()
+                st.session.filter.set_query("")
+            }
+            .Redraw
+        }
+        .ToggleFilterRegex => {
+            let next = !st.session.filter.regex_enabled
+            st.session.filter.set_regex_enabled(next)
+            .Redraw
+        }
+        .ToggleDtr => {
+            st.session.toggle_dtr()
+            .Redraw
+        }
+        .ToggleRts => {
+            st.session.toggle_rts()
+            .Redraw
+        }
+        .PulseReset => {
+            st.session.pulse_reset()
+            .Redraw
+        }
+        .SendBreak => {
+            st.session.send_break()
+            .Redraw
+        }
+        .SendNow => {
+            let text = st.tx_input.text()
+            let sent = st.session.send_with_mode(
+                text,
+                st.session.tx_input_mode,
+                st.session.cfg.line_ending,
+                st.session.tx_checksum,
+            )
+            if sent {
+                st.tx_input.clear()
+                st.scroll_from_bottom = 0
+            }
+            .Redraw
+        }
+        .ClearLog => {
+            st.session.clear_log()
+            st.scroll_from_bottom = 0
+            st.toast = "cleared log"
+            .Redraw
+        }
+        .ClearPlot => {
+            st.session.plotter.clear()
+            st.toast = "cleared plotter"
+            .Redraw
+        }
+        .TogglePlotPause => {
+            st.session.plotter.paused = !st.session.plotter.paused
+            .Redraw
+        }
+        .ToggleChannel(idx) => {
+            st.session.plotter.toggle_channel(idx)
+            .Redraw
+        }
+        .FireMacro(idx) => {
+            let _ = st.session.send_macro(idx)
+            st.scroll_from_bottom = 0
+            .Redraw
+        }
+        .ExportLog => {
+            let out_path = "bloodline_capture_${now_ms}.log"
+            let ok = try { st.session.save_export(out_path, "log")?; true } catch {
+                e => {
+                    st.toast = "export error: $e"
+                    false
+                }
+            }
+            if ok { st.toast = "saved ${out_path}" }
+            .Redraw
+        }
+        .ExportCsv => {
+            let out_path = "bloodline_capture_${now_ms}.csv"
+            let ok = try { st.session.save_export(out_path, "csv")?; true } catch {
+                e => {
+                    st.toast = "export error: $e"
+                    false
+                }
+            }
+            if ok { st.toast = "saved ${out_path}" }
+            .Redraw
+        }
+        .SaveConfig => {
+            let ok = try { save_config_file(st.config_path, st.session.cfg)?; true } catch {
+                e => {
+                    st.toast = "config save failed: $e"
+                    false
+                }
+            }
+            if ok { st.toast = "saved ${st.config_path}" }
+            .Redraw
+        }
+        .ToggleHelp => {
+            st.show_help = !st.show_help
+            .Redraw
+        }
+        .ScrollUp => {
+            st.scroll_from_bottom += 5
+            st.session.cfg.auto_scroll = false
+            .Redraw
+        }
+        .ScrollDown => {
+            if st.scroll_from_bottom >= 5 {
+                st.scroll_from_bottom -= 5
+            } else {
+                st.scroll_from_bottom = 0
+                st.session.cfg.auto_scroll = true
+            }
+            .Redraw
+        }
+        .ScrollBottom => {
+            st.scroll_from_bottom = 0
+            st.session.cfg.auto_scroll = true
+            .Redraw
+        }
+        .Quit => {
+            st.session.disconnect()
+            .Quit
+        }
+    }
+}
+
+/// Handles raw keyboard, resize, and periodic frame-tick events.
+pub fn tui_handle_event(mut st: TuiState, ev: terminal.Event) -> tui.Action needs { SerialBus, std.sys.Fs, std.sys.Clock } {
+    match ev {
+        .Resize { cols, rows, .. } => {
+            st.cols = cols.to_u16()
+            st.rows = rows.to_u16()
+            .Redraw
+        }
+        .Frames { .. } => {
+            let got = st.session.poll_rx(0)
+            if got > 0 || st.session.status is .Reconnecting {
+                .Redraw
+            } else {
+                .None
+            }
+        }
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+
+            // Global hotkeys
+            if ctrl && (code == 'c' || code == 'q') {
+                return tui_handle_msg(mut st, .Quit)
+            }
+            if ctrl && code == 'l' {
+                return tui_handle_msg(mut st, .ClearLog)
+            }
+            if ctrl && code == 'f' {
+                return tui_handle_msg(mut st, .ToggleFilterBar)
+            }
+            if code == terminal.KEY_ESCAPE {
+                if st.show_help {
+                    st.show_help = false
+                    return .Redraw
+                }
+                if st.filter_focused {
+                    st.filter_focused = false
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == terminal.KEY_F1 { return tui_handle_msg(mut st, .ToggleHelp) }
+            if code == terminal.KEY_F1 + 1 { return tui_handle_msg(mut st, .TogglePlotter) }
+            if code == terminal.KEY_F1 + 2 { return tui_handle_msg(mut st, .ToggleSidebar) }
+            if code == terminal.KEY_F1 + 3 { return tui_handle_msg(mut st, .CycleView) }
+            if code == terminal.KEY_F1 + 4 { return tui_handle_msg(mut st, .ToggleConnect) }
+            if code == terminal.KEY_F1 + 5 { return tui_handle_msg(mut st, .ToggleTheme) }
+            if code == terminal.KEY_F1 + 6 { return tui_handle_msg(mut st, .ToggleTimestamps) }
+            if code == terminal.KEY_F1 + 7 { return tui_handle_msg(mut st, .TogglePause) }
+            if code == terminal.KEY_F1 + 8 { return tui_handle_msg(mut st, .PulseReset) }
+            if code == terminal.KEY_F1 + 9 { return tui_handle_msg(mut st, .Quit) }
+            if code == terminal.KEY_PAGE_UP { return tui_handle_msg(mut st, .ScrollUp) }
+            if code == terminal.KEY_PAGE_DOWN { return tui_handle_msg(mut st, .ScrollDown) }
+
+            if st.show_help {
+                return .None
+            }
+
+            // Route text keys to Filter box or TX composer
+            if st.filter_focused {
+                if code == terminal.KEY_ENTER {
+                    st.filter_focused = false
+                    return .Redraw
+                }
+                let act = st.filter_input.handle_key(tui.KeyEvent { code, mods, kind })
+                if act is .Changed {
+                    st.session.filter.set_query(st.filter_input.text())
+                    return .Redraw
+                }
+                return .None
+            }
+
+            // TX input history with Up / Down
+            if code == terminal.KEY_UP {
+                if st.session.history_prev() is .Some(prev) {
+                    st.tx_input.set_text(move prev)
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == terminal.KEY_DOWN {
+                if st.session.history_next() is .Some(next) {
+                    st.tx_input.set_text(move next)
+                    return .Redraw
+                }
+                return .None
+            }
+            if code == terminal.KEY_ENTER {
+                return tui_handle_msg(mut st, .SendNow)
+            }
+
+            let act = st.tx_input.handle_key(tui.KeyEvent { code, mods, kind })
+            match act {
+                .Changed => .Redraw
+                .Submit => tui_handle_msg(mut st, .SendNow)
+                .Cancel | .None => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// Renders the entire BloodLine native TUI frame.
+pub fn tui_draw(mut st: TuiState, mut v: tui.View<TuiMsg>) {
+    let pal = palette_for(st.session.cfg.theme)
+
+    v.col(tui.Box {
+        width: .Fill,
+        height: .Fill,
+        background: pal.bg,
+    }) { mut v =>
+        draw_header_bar(st, pal, mut v)
+        draw_main_split(st, pal, mut v)
+        draw_tx_bar(mut st, pal, mut v)
+        draw_footer_bar(st, pal, mut v)
+        if st.show_help {
+            draw_help_overlay(pal, mut v)
+        }
+    }
+}
+
+/// Clickable non-focusable button chip so mouse clicks work everywhere without stealing Enter from TX input!
+priv fn chip_btn(
+    mut v: tui.View<TuiMsg>,
+    key: str,
+    label: str,
+    msg: TuiMsg,
+    fg: ui.tokens.PackedColor,
+    bg: ui.tokens.PackedColor,
+    bold: bool,
+    fill_w: bool = false,
+) {
+    v.box_keyed(key, tui.Box {
+        background: bg,
+        padding: tui.Insets.x(1),
+        width: if fill_w { .Fill } else { .Hug },
+        focusable: false,
+    }) { mut v =>
+        v.on_click(msg)
+        v.text(label, .{ foreground: fg, bold })
+    }
+}
+
+priv fn draw_header_bar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    let status_color = match st.session.status {
+        .Connected => pal.ok
+        .Reconnecting => pal.warn
+        .Error => pal.err
+        .Disconnected => pal.dim
+    }
+    let status_dot = match st.session.status {
+        .Connected => "● CONNECTED"
+        .Reconnecting => "↻ RECONNECT"
+        .Error => "✕ ERROR"
+        .Disconnected => "○ CLOSED"
+    }
+    let conn_label = if st.session.status is .Connected || st.session.status is .Reconnecting {
+        "Disc [F5]"
+    } else {
+        "Conn [F5]"
+    }
+
+    v.row(tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 3 },
+        background: pal.panel,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: tui.Insets.x(1),
+        gap: 1,
+        align: .Center,
+        justify: .SpaceBetween,
+    }) { mut v =>
+        v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
+            v.text(" BLOODLINE ", .{ foreground: pal.bg, background: pal.brand, bold: true })
+            v.text(status_dot, .{ foreground: status_color, bold: true })
+            v.text("|", .{ foreground: pal.border })
+            v.text("${st.session.cfg.serial.port}", .{ foreground: pal.fg, bold: true })
+            v.text("${st.session.cfg.serial.summary()}", .{ foreground: pal.dim })
+            v.text("[${st.session.cfg.frame_mode.label()}]", .{ foreground: pal.sys, bold: true })
+        }
+        v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
+            chip_btn(mut v, "hdr_conn", conn_label, .ToggleConnect, pal.fg, if st.session.status is .Connected { pal.err } else { pal.ok }, true)
+            chip_btn(mut v, "hdr_plot", "Plot[F2]", .TogglePlotter, if st.session.cfg.show_plotter { pal.bg } else { pal.fg }, if st.session.cfg.show_plotter { pal.ch1 } else { pal.panel_alt }, false)
+            chip_btn(mut v, "hdr_view", "${st.session.cfg.view_mode.label()}[F4]", .CycleView, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "hdr_theme", "${st.session.cfg.theme.label()}[F6]", .ToggleTheme, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "hdr_help", "?[F1]", .ToggleHelp, pal.fg, pal.panel_alt, false)
+        }
+    }
+}
+
+priv fn draw_main_split(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    v.row(tui.Box {
+        width: .Fill,
+        height: .Fill,
+        gap: 1,
+    }) { mut v =>
+        // Left column: optional filter bar + serial log + optional live Braille plotter
+        v.col(tui.Box {
+            width: .Fill,
+            height: .Fill,
+        }) { mut v =>
+            if st.show_filter_bar {
+                draw_filter_bar(st, pal, mut v)
+            }
+            draw_log_pane(st, pal, mut v)
+            if st.session.cfg.show_plotter {
+                draw_plotter_pane(st, pal, mut v)
+            }
+        }
+
+        // Right column: hardware inspector, serial params, DTR/RTS, macros
+        if st.session.cfg.show_sidebar && st.cols >= 88 {
+            draw_sidebar(st, pal, mut v)
+        }
+    }
+}
+
+priv fn draw_filter_bar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    let reg_lbl = if st.session.filter.regex_enabled {
+        if st.session.filter.regex_valid { "REGEX:OK" } else { "REGEX:FALLBACK" }
+    } else {
+        "SUBSTR"
+    }
+    v.row(tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 1 },
+        background: pal.panel_alt,
+        padding: tui.Insets.x(1),
+        gap: 1,
+        align: .Center,
+    }) { mut v =>
+        v.text("FILTER:", .{ foreground: pal.brand, bold: true })
+        let q_disp = if st.session.filter.query.is_empty() {
+            "(type pattern, Enter to unfocus, Ctrl+F close)"
+        } else {
+            st.session.filter.query.clone()
+        }
+        v.text_untrusted(q_disp, .{
+            foreground: if st.session.filter.query.is_empty() { pal.dim } else { pal.fg },
+            width: .Fill,
+        })
+        v.button("flt_mode", reg_lbl, .ToggleFilterRegex, .{
+            foreground: if st.session.filter.regex_valid { pal.ok } else { pal.warn },
+            background: pal.panel,
+        })
+        v.button("flt_close", "x", .ToggleFilterBar, .{
+            foreground: pal.err,
+            background: pal.panel,
+        })
+    }
+}
+
+priv fn draw_log_pane(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    // Filter matching entries first
+    let matched_idx: Vec<u64> = []
+    for i in 0..st.session.entries.len() {
+        if st.session.filter.matches_entry(st.session.entries[i]) {
+            matched_idx.push(i)
+        }
+    }
+
+    let plot_h: u16 = if st.session.cfg.show_plotter { 11 } else { 0 }
+    let flt_h: u16 = if st.show_filter_bar { 1 } else { 0 }
+    let reserved: u16 = 3 + 3 + 1 + plot_h + flt_h + 3
+    let visible_lines: u64 = if st.rows > reserved { (st.rows - reserved).to_u64() } else { 6 }
+
+    let total = matched_idx.len()
+    let end_idx = if st.scroll_from_bottom >= total { 0 } else { total - st.scroll_from_bottom }
+    let start_idx = if end_idx > visible_lines { end_idx - visible_lines } else { 0 }
+
+    let pause_tag = if st.session.paused { " [PAUSED]" } else { "" }
+    let title = " SERIAL STREAM (${total} lines · ${st.session.cfg.view_mode.label()})${pause_tag} "
+
+    v.col(tui.Box {
+        width: .Fill,
+        height: .Fill,
+        background: pal.panel,
+        border: .Rounded,
+        border_color: if st.session.paused { pal.warn } else { pal.border },
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            v.text(title, .{ foreground: pal.fg, bold: true })
+            v.row(tui.Box { gap: 1 }) { mut v =>
+                chip_btn(mut v, "log_flt", "Filter[^F]", .ToggleFilterBar, pal.dim, pal.panel_alt, false)
+                chip_btn(mut v, "log_ts", if st.session.cfg.timestamps { "TS:ON" } else { "TS:OFF" }, .ToggleTimestamps, pal.dim, pal.panel_alt, false)
+                chip_btn(mut v, "log_pause", if st.session.paused { "Resume" } else { "Pause" }, .TogglePause, if st.session.paused { pal.warn } else { pal.dim }, pal.panel_alt, false)
+                chip_btn(mut v, "log_clr", "Clear", .ClearLog, pal.dim, pal.panel_alt, false)
+            }
+        }
+        v.divider(.{ foreground: pal.border })
+
+        if total == 0 {
+            v.text("  No serial traffic yet. Press F5 or click Conn to open ${st.session.cfg.serial.port}.", .{ foreground: pal.dim })
+            v.text("  Tip: try sim://esp32-telemetry, sim://loopback, or sim://cobs-sensor!", .{ foreground: pal.dim })
+        } else {
+            for pos in start_idx..end_idx {
+                let e = st.session.entries[matched_idx[pos]]
+                draw_log_entry(st, e, pal, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_log_entry(st: TuiState, e: LogEntry, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    let dir_color = match e.dir {
+        .Rx => pal.rx
+        .Tx => pal.tx
+        .Sys => pal.sys
+    }
+    let body_color = match e.highlight {
+        "err" => pal.err
+        "warn" => pal.warn
+        "ok" => pal.ok
+        "info" => pal.ch1
+        _ => if e.dir is .Sys { pal.sys } else if st.session.cfg.view_mode is .Hex || st.session.cfg.view_mode is .Binary { pal.rx } else { pal.fg }
+    }
+    let ts_prefix = if st.session.cfg.timestamps {
+        "${format_ts_ms(e.ts_ms)} "
+    } else {
+        ""
+    }
+    let tag_s = if e.frame_tag.is_empty() || e.frame_tag == e.dir.tag() { "" } else { "[${e.frame_tag}] " }
+    let body = format_entry_body(e, st.session.cfg.view_mode)
+
+    v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+        if !ts_prefix.is_empty() {
+            v.text(ts_prefix, .{ foreground: pal.dim })
+        }
+        v.text(e.dir.tag(), .{ foreground: dir_color, bold: true })
+        v.text_untrusted("${tag_s}${body}", .{ foreground: body_color, width: .Fill })
+    }
+}
+
+priv fn draw_plotter_pane(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    let sidebar_w: u16 = if st.session.cfg.show_sidebar && st.cols >= 88 { 35 } else { 0 }
+    let avail_w: u64 = if st.cols > sidebar_w + 16 { (st.cols - sidebar_w - 14).to_u64() } else { 24 }
+    let plot_w: u64 = if avail_w > 120 { 120 } else { avail_w }
+    let (lo, hi) = st.session.plotter.visible_bounds()
+
+    v.col(tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 11 },
+        background: pal.panel,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            v.text(" LIVE OSCILLOSCOPE (${st.session.plotter.series.len()} ch · ${format_f64_2(lo)}..${format_f64_2(hi)}) ", .{
+                foreground: pal.ch1,
+                bold: true,
+            })
+            v.row(tui.Box { gap: 1 }) { mut v =>
+                chip_btn(mut v, "plt_pause", if st.session.plotter.paused { "Resume" } else { "Hold" }, .TogglePlotPause, pal.dim, pal.panel_alt, false)
+                chip_btn(mut v, "plt_clr", "Clear", .ClearPlot, pal.dim, pal.panel_alt, false)
+            }
+        }
+
+        if st.session.plotter.series.is_empty() {
+            v.text("  Waiting for numeric telemetry (e.g. 'temp:24.3 hum:58.1' or '12.3, 45.6')...", .{ foreground: pal.dim })
+        } else {
+            // Channel legend strip with clickable visibility toggles & live readouts
+            v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                let max_show = if st.session.plotter.series.len() > 4 { 4 } else { st.session.plotter.series.len() }
+                for i in 0..max_show {
+                    let s = st.session.plotter.series[i]
+                    let c = if s.visible { channel_color(pal, i) } else { pal.dim }
+                    let mark = if s.visible { "●" } else { "○" }
+                    let sp = sparkline(s.values.view_of(), 6)
+                    let lbl = "${mark}${s.name}:${format_f64_2(s.last_val)} ${sp}"
+                    chip_btn(mut v, "ch_${i}", lbl, .ToggleChannel(i), c, pal.panel_alt, s.visible)
+                }
+            }
+
+            // High-res Unicode Braille waveform plot (6 rows = 24 vertical subpixels!)
+            let rows = render_braille_plot(st.session.plotter, plot_w, 6)
+            for r_idx in 0..rows.len() {
+                let axis = if r_idx == 0 {
+                    format_f64_2(hi)
+                } else if r_idx == rows.len() - 1 {
+                    format_f64_2(lo)
+                } else {
+                    "      "
+                }
+                v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                    v.text(axis, .{ foreground: pal.dim, width: .Fixed { cells: 8 } })
+                    v.text(rows[r_idx], .{ foreground: pal.plot_grid, width: .Fill })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    v.col(tui.Box {
+        width: .Fixed { cells: 34 },
+        height: .Fill,
+        background: pal.panel,
+        border: .Rounded,
+        border_color: pal.border,
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.text(" PORT & LINK ", .{ foreground: pal.brand, bold: true })
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            chip_btn(mut v, "sb_pprev", "<", .PrevPort, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_pnext", ">", .NextPort, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_pref", "Refresh (${st.session.ports.len()})", .RefreshPorts, pal.fg, pal.panel_alt, false)
+        }
+        v.text_untrusted(st.session.cfg.serial.port, .{ foreground: pal.fg, bold: true })
+        v.text_untrusted(current_port_meta(st.session), .{ foreground: pal.dim })
+
+        v.divider(.{ foreground: pal.border })
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            v.text("Baud:", .{ foreground: pal.dim })
+            v.row(tui.Box { gap: 1 }) { mut v =>
+                chip_btn(mut v, "sb_bprev", "-", .PrevBaud, pal.fg, pal.panel_alt, false)
+                v.text("${st.session.cfg.serial.baud_rate}", .{ foreground: pal.fg, bold: true })
+                chip_btn(mut v, "sb_bnext", "+", .NextBaud, pal.fg, pal.panel_alt, false)
+            }
+        }
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            chip_btn(mut v, "sb_bits", "Bits:${st.session.cfg.serial.data_bits.label()}", .CycleDataBits, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_par", "Par:${st.session.cfg.serial.parity.short()}", .CycleParity, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_stop", "Stop:${st.session.cfg.serial.stop_bits.label()}", .CycleStopBits, pal.fg, pal.panel_alt, false)
+        }
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            chip_btn(mut v, "sb_flow", "Flow:${st.session.cfg.serial.flow_control.label()}", .CycleFlow, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_frame", "Frm:${st.session.cfg.frame_mode.label()}", .CycleFrame, pal.sys, pal.panel_alt, false)
+        }
+        chip_btn(mut v, "sb_reconn", "Auto-Reconnect: ${if st.session.cfg.auto_reconnect { "ON" } else { "OFF" }}", .ToggleAutoReconnect, if st.session.cfg.auto_reconnect { pal.ok } else { pal.dim }, pal.panel_alt, false, true)
+
+        v.divider(.{ foreground: pal.border })
+        v.text(" HARDWARE PINS ", .{ foreground: pal.brand, bold: true })
+        v.row(tui.Box { width: .Fill, justify: .SpaceBetween }) { mut v =>
+            chip_btn(mut v, "sb_dtr", "DTR:${if st.session.lines.dtr { "HI" } else { "LO" }}", .ToggleDtr, if st.session.lines.dtr { pal.bg } else { pal.dim }, if st.session.lines.dtr { pal.ok } else { pal.panel_alt }, st.session.lines.dtr)
+            chip_btn(mut v, "sb_rts", "RTS:${if st.session.lines.rts { "HI" } else { "LO" }}", .ToggleRts, if st.session.lines.rts { pal.bg } else { pal.dim }, if st.session.lines.rts { pal.ok } else { pal.panel_alt }, st.session.lines.rts)
+            chip_btn(mut v, "sb_rst", "RST[F9]", .PulseReset, pal.bg, pal.warn, true)
+        }
+        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            v.text("CTS:${if st.session.lines.cts { "●" } else { "○" }}", .{ foreground: if st.session.lines.cts { pal.ok } else { pal.dim } })
+            v.text("DSR:${if st.session.lines.dsr { "●" } else { "○" }}", .{ foreground: if st.session.lines.dsr { pal.ok } else { pal.dim } })
+            v.text("DCD:${if st.session.lines.dcd { "●" } else { "○" }}", .{ foreground: if st.session.lines.dcd { pal.ok } else { pal.dim } })
+            chip_btn(mut v, "sb_brk", "BRK", .SendBreak, pal.warn, pal.panel_alt, false)
+        }
+
+        v.divider(.{ foreground: pal.border })
+        v.text(" QUICK MACROS ", .{ foreground: pal.brand, bold: true })
+        let mcount = if st.session.cfg.macros.len() > 6 { 6 } else { st.session.cfg.macros.len() }
+        let m_i: u64 = 0
+        while m_i < mcount {
+            v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                let m1 = st.session.cfg.macros[m_i]
+                chip_btn(mut v, "mac_${m_i}", m1.name, .FireMacro(m_i), pal.fg, pal.panel_alt, false, true)
+                if m_i + 1 < mcount {
+                    let m2 = st.session.cfg.macros[m_i + 1]
+                    chip_btn(mut v, "mac_${m_i + 1}", m2.name, .FireMacro(m_i + 1), pal.fg, pal.panel_alt, false, true)
+                }
+            }
+            m_i += 2
+        }
+
+        v.divider(.{ foreground: pal.border })
+        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            chip_btn(mut v, "sb_exp_log", "Log", .ExportLog, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_exp_csv", "CSV", .ExportCsv, pal.fg, pal.panel_alt, false)
+            chip_btn(mut v, "sb_save_cfg", "SaveCfg", .SaveConfig, pal.fg, pal.panel_alt, false)
+        }
+    }
+}
+
+priv fn draw_tx_bar(mut st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    v.row(tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 3 },
+        background: pal.panel,
+        border: .Rounded,
+        border_color: if st.filter_focused { pal.border } else { pal.border_hi },
+        padding: tui.Insets.x(1),
+        gap: 1,
+        align: .Center,
+    }) { mut v =>
+        let mode_bg = match st.session.tx_input_mode {
+            .Text => pal.ch1
+            .Hex => pal.tx
+            .Mixed => pal.sys
+        }
+        chip_btn(mut v, "tx_mode", st.session.tx_input_mode.label(), .CycleTxMode, pal.bg, mode_bg, true)
+        let ph = match st.session.tx_input_mode {
+            .Hex => "Hex bytes (e.g. DE AD BE EF 0D 0A)..."
+            .Mixed => "HTerm mixed (e.g. 0x02 \"AT+VER\" \\r\\n)..."
+            .Text => "Type command & press Enter (Up/Down for history)..."
+        }
+        tui.text_input(mut v, "tx_input", mut st.tx_input, ph, .{
+            foreground: pal.fg,
+            placeholder_color: pal.dim,
+            width: .Fill,
+        })
+        chip_btn(mut v, "tx_crc", st.session.tx_checksum.label(), .CycleTxChecksum, if st.session.tx_checksum is .None { pal.dim } else { pal.ok }, pal.panel_alt, !(st.session.tx_checksum is .None))
+        chip_btn(mut v, "tx_le", st.session.cfg.line_ending.label(), .CycleLineEnd, pal.fg, pal.panel_alt, false)
+        chip_btn(mut v, "tx_send", "Send", .SendNow, pal.bg, pal.brand, true)
+    }
+}
+
+priv fn draw_footer_bar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    v.row(tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 1 },
+        background: pal.panel_alt,
+        padding: tui.Insets.x(1),
+        justify: .SpaceBetween,
+    }) { mut v =>
+        let msg = if !st.toast.is_empty() {
+            st.toast.clone()
+        } else if !st.session.last_error.is_empty() {
+            "ERR: ${st.session.last_error}"
+        } else {
+            "F1 Help · F2 Plotter · F3 Sidebar · F4 View · F5 Conn · F6 Theme · F9 Reset · Ctrl+F Filter · Ctrl+Q Quit"
+        }
+        v.text_untrusted(msg, .{ foreground: if !st.session.last_error.is_empty() { pal.err } else { pal.dim } })
+        v.text("TX: ${st.session.tx_bytes}B (${st.session.tx_bps} B/s) | RX: ${st.session.rx_bytes}B (${st.session.rx_bps} B/s)", .{
+            foreground: pal.fg,
+            bold: true,
+        })
+    }
+}
+
+priv fn draw_help_overlay(pal: TuiPalette, mut v: tui.View<TuiMsg>) {
+    v.overlay("help_modal", tui.Overlay {
+        width: .Fixed { cells: 66 },
+        height: .Fixed { cells: 19 },
+        background: pal.panel,
+        border: .Rounded,
+        border_color: pal.brand,
+        padding: tui.Insets.all(1),
+        anchor: .Center,
+    }) { mut v =>
+        v.text("BLOODLINE v0.1.0 — Serial Hardware Workbench in Blood", .{ foreground: pal.brand, bold: true })
+        v.divider(.{ foreground: pal.border })
+        v.text("  F1       Toggle this Help overlay", .{ foreground: pal.fg })
+        v.text("  F2       Toggle Live Multi-Channel Braille Plotter", .{ foreground: pal.fg })
+        v.text("  F3       Toggle Right Hardware/Settings Sidebar", .{ foreground: pal.fg })
+        v.text("  F4       Cycle View Mode (TEXT / HEX / HEX DUMP)", .{ foreground: pal.fg })
+        v.text("  F5       Connect / Disconnect active serial port", .{ foreground: pal.fg })
+        v.text("  F6       Toggle Dark / Light Theme", .{ foreground: pal.fg })
+        v.text("  F7 / F8  Toggle Timestamps / Pause Log Stream", .{ foreground: pal.fg })
+        v.text("  F9       Hardware ESP32/MCU DTR+RTS Reset Pulse", .{ foreground: pal.fg })
+        v.text("  Ctrl+F   Regex / Substring Live Filter Bar", .{ foreground: pal.fg })
+        v.text("  Ctrl+L   Clear Terminal Log    | PgUp/PgDn Scroll", .{ foreground: pal.fg })
+        v.text("  Up/Down  Command History       | Ctrl+Q    Quit", .{ foreground: pal.fg })
+        v.divider(.{ foreground: pal.border })
+        v.text("Built with Blood: typed SerialBus effects, pkg/tui, pkg/http, pkg/verify.", .{ foreground: pal.dim })
+        v.button("help_close", "Close [Esc]", .ToggleHelp, .{
+            foreground: pal.bg,
+            background: pal.brand,
+            bold: true,
+        })
+    }
+}
+
+/// Runs the interactive full-screen native Blood TUI.
+pub fn run_tui(cfg: AppConfig, config_path: str, auto_connect: bool) -> u8 needs {
+    SerialBus,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Env,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let state = TuiState.new(cfg, config_path, now_ms)
+    state.session.refresh_ports()
+    if auto_connect {
+        let _ = state.session.connect()
+    }
+
+    let run_cfg = tui.RunConfig {
+        title: "BloodLine — Serial Workbench",
+        mouse: true,
+        alt_screen: true,
+        tick_ms: 40,
+    }
+    let init_theme: ui.tokens.Theme = match state.session.cfg.theme {
+        .Dark => .Dark
+        .Light => .Light
+    }
+    let rt = tui.Runtime.new<TuiMsg>(120, 36, init_theme, terminal.caps_from_env(), run_cfg)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<TuiMsg>(32)
+    defer std.sync.Channel.release(move inbox)
+
+    let rc = tui.run(
+        mut rt,
+        mut state,
+        run_cfg,
+        wake,
+        inbox,
+        { mut s, mut v =>
+            let _ = s.session.poll_rx(0)
+            tui_draw(mut s, mut v)
+        },
+        { mut s, move msg => tui_handle_msg(mut s, msg) },
+        { mut s, ev, _raw => tui_handle_event(mut s, ev) },
+    )
+    if rc == 0 { 0 } else { 1 }
+}

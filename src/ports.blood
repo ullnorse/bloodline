@@ -1,0 +1,226 @@
+namespace bloodline
+
+/// Returns the built-in virtual simulator ports that work with zero physical hardware.
+pub fn virtual_ports() -> Vec<PortInfo> {
+    [
+        PortInfo {
+            path: "sim://esp32-telemetry",
+            kind: "sim",
+            vid_pid: "303A:1001",
+            manufacturer: "BloodLine Virtual Lab",
+            product: "ESP32-C6 Telemetry & Shell",
+            serial_number: "SIM-ESP32-01",
+            driver: "sim_esp32",
+            is_sim: true,
+        },
+        PortInfo {
+            path: "sim://loopback",
+            kind: "sim",
+            vid_pid: "0000:0001",
+            manufacturer: "BloodLine Virtual Lab",
+            product: "Zero-Latency Echo Loopback",
+            serial_number: "SIM-LOOP-01",
+            driver: "sim_loop",
+            is_sim: true,
+        },
+        PortInfo {
+            path: "sim://cobs-sensor",
+            kind: "sim",
+            vid_pid: "0000:0002",
+            manufacturer: "BloodLine Virtual Lab",
+            product: "Binary COBS IMU Stream",
+            serial_number: "SIM-COBS-01",
+            driver: "sim_cobs",
+            is_sim: true,
+        },
+        PortInfo {
+            path: "sim://uboot-xmodem",
+            kind: "sim",
+            vid_pid: "0000:0003",
+            manufacturer: "BloodLine Virtual Lab",
+            product: "U-Boot Console & XMODEM-CRC Flasher",
+            serial_number: "SIM-UBOOT-01",
+            driver: "sim_uboot",
+            is_sim: true,
+        },
+    ]
+}
+
+priv fn read_trimmed(path: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    raw.trim()
+}
+
+priv fn is_interesting_tty(name: str) -> bool {
+    name.starts_with("ttyUSB")
+        || name.starts_with("ttyACM")
+        || name.starts_with("ttyAMA")
+        || name.starts_with("rfcomm")
+        || name.starts_with("cu.")
+        || name.starts_with("tty.usb")
+}
+
+priv fn basename_of(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() == 0 {
+        return path.clone()
+    }
+    parts[parts.len() - 1].clone()
+}
+
+priv fn inspect_sysfs_tty(sys_root: str, name: str) -> PortInfo needs { std.sys.Fs } {
+    let dev_path = "/dev/${name}"
+    let base = "${sys_root}/${name}/device"
+
+    // USB metadata lives one or two parents up from the interface device directory.
+    let vid = read_trimmed("${base}/../idVendor")
+    let pid = read_trimmed("${base}/../idProduct")
+    let vid_fallback = if vid.is_empty() { read_trimmed("${base}/../../idVendor") } else { vid }
+    let pid_fallback = if pid.is_empty() { read_trimmed("${base}/../../idProduct") } else { pid }
+
+    let vid_pid = if !vid_fallback.is_empty() && !pid_fallback.is_empty() {
+        "${std.text.ascii_upper_str(vid_fallback)}:${std.text.ascii_upper_str(pid_fallback)}"
+    } else {
+        ""
+    }
+
+    let mfr1 = read_trimmed("${base}/../manufacturer")
+    let manufacturer = if mfr1.is_empty() { read_trimmed("${base}/../../manufacturer") } else { mfr1 }
+
+    let prod1 = read_trimmed("${base}/../product")
+    let product = if prod1.is_empty() { read_trimmed("${base}/../../product") } else { prod1 }
+
+    let ser1 = read_trimmed("${base}/../serial")
+    let serial_number = if ser1.is_empty() { read_trimmed("${base}/../../serial") } else { ser1 }
+
+    let driver_link = std.sys.Fs.read_link("${base}/driver") ?? ""
+    let driver = if driver_link.is_empty() { "" } else { basename_of(driver_link) }
+
+    let kind = if name.starts_with("ttyACM") {
+        "usb-cdc"
+    } else if name.starts_with("ttyUSB") {
+        "usb-uart"
+    } else if name.starts_with("rfcomm") {
+        "bluetooth"
+    } else {
+        "uart"
+    }
+
+    PortInfo {
+        path: dev_path,
+        kind,
+        vid_pid,
+        manufacturer,
+        product,
+        serial_number,
+        driver,
+        is_sim: false,
+    }
+}
+
+priv fn map_symlink_dir(dir_path: str) -> Map<str, str> needs { std.sys.Fs } {
+    let mapping: Map<str, str> = Map.new()
+    let entries = std.sys.Fs.list(dir_path) ?? []
+    for e in entries {
+        let full = std.path.join(dir_path, e.name)
+        let target = std.sys.Fs.read_link(full) ?? ""
+        if !target.is_empty() {
+            let tty_name = basename_of(target)
+            mapping.insert(tty_name, full)
+        }
+    }
+    mapping
+}
+
+/// Discovers serial ports under `dev_root` and enriches them from `sys_tty_root`
+/// plus persistent `/dev/serial/by-id` and `/dev/serial/by-path` topology symlinks (`tio`-style).
+pub fn discover_ports_in(dev_root: str, sys_tty_root: str, include_sim: bool) -> Vec<PortInfo> needs { std.sys.Fs } {
+    let found: Vec<PortInfo> = []
+
+    let by_id_map = map_symlink_dir(std.path.join(std.path.join(dev_root, "serial"), "by-id"))
+    let by_path_map = map_symlink_dir(std.path.join(std.path.join(dev_root, "serial"), "by-path"))
+
+    let dev_entries = std.sys.Fs.list(dev_root) ?? []
+    let names: Vec<str> = []
+    for entry in dev_entries {
+        if is_interesting_tty(entry.name) {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+
+    for name in names {
+        let info = inspect_sysfs_tty(sys_tty_root, name)
+        if by_id_map.get_view(name) is .Some(id_p) {
+            info.by_id = id_p.to_owned()
+        }
+        if by_path_map.get_view(name) is .Some(tp_p) {
+            info.by_path = tp_p.to_owned()
+        }
+        found.push(move info)
+    }
+
+    if include_sim {
+        let sims = virtual_ports()
+        for sp in sims {
+            found.push(sp.clone())
+        }
+    }
+    found
+}
+
+/// Persistent identity fields captured when a USB serial port is opened.
+@derive(Eq, Show)
+pub struct PortIdentity {
+    pub path: str = ""
+    pub by_id: str = ""
+    pub serial_number: str = ""
+    pub vid_pid: str = ""
+}
+
+/// `tio`-style persistent device resolver: if a USB serial port re-enumerates to a different
+/// `/dev/ttyACM*` number after a board reboot, match it by `by_id`, `serial_number`, or `vid_pid`.
+pub fn resolve_port_identity(ports: [PortInfo], id: PortIdentity) -> Option<str> {
+    // 1. Exact path still exists
+    for p in ports {
+        if p.path == id.path {
+            return .Some(p.path.clone())
+        }
+    }
+    // 2. Match persistent /dev/serial/by-id
+    if !id.by_id.is_empty() {
+        for p in ports {
+            if p.by_id == id.by_id {
+                return .Some(p.path.clone())
+            }
+        }
+    }
+    // 3. Match USB serial number
+    if !id.serial_number.is_empty() {
+        for p in ports {
+            if p.serial_number == id.serial_number {
+                return .Some(p.path.clone())
+            }
+        }
+    }
+    // 4. Unique VID:PID match
+    if !id.vid_pid.is_empty() {
+        let matched: Option<str> = .None
+        let count: u64 = 0
+        for p in ports {
+            if !p.is_sim && p.vid_pid == id.vid_pid {
+                matched = .Some(p.path.clone())
+                count += 1
+            }
+        }
+        if count == 1 {
+            return matched
+        }
+    }
+    .None
+}
+
+/// Discovers physical serial ports on the current host plus virtual simulator ports.
+pub fn discover_ports(include_sim: bool) -> Vec<PortInfo> needs { std.sys.Fs } {
+    discover_ports_in("/dev", "/sys/class/tty", include_sim)
+}

@@ -1,0 +1,83 @@
+namespace bloodline
+
+/// Strips ANSI CSI/OSC/control escape sequences using Blood's `pkg/ansi`.
+pub fn strip_ansi_str(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let pending = ansi.Pending.None
+    let dst = std.bytes.Bytes.with_capacity(raw.len())
+    ansi.strip_into(raw.view_of(), mut pending, ansi.Strip.All, mut dst)
+    dst.to_str() ?? ""
+}
+
+/// Live log filter supporting Blood `pkg/regex` with graceful case-insensitive substring fallback
+/// while the user is mid-typing an incomplete regex pattern.
+pub struct LogFilter {
+    pub query: str = ""
+    pub regex_enabled: bool = true
+    pub show_rx: bool = true
+    pub show_tx: bool = true
+    pub show_sys: bool = true
+    pub regex_valid: bool = true
+    priv matcher: Option<regex.Matcher> = .None
+}
+
+pub fn LogFilter.new() -> LogFilter {
+    LogFilter {}
+}
+
+pub fn LogFilter.set_query(mut f: LogFilter, query: str) {
+    f.query = query.clone()
+    f.recompile()
+}
+
+pub fn LogFilter.set_regex_enabled(mut f: LogFilter, enabled: bool) {
+    f.regex_enabled = enabled
+    f.recompile()
+}
+
+priv fn LogFilter.recompile(mut f: LogFilter) {
+    if f.query.is_empty() || !f.regex_enabled {
+        f.matcher = .None
+        f.regex_valid = true
+        return
+    }
+    let compiled = try {
+        regex.Matcher.compile(f.query, regex.CompileOptions {})?
+    } catch {
+        regex.Refused { .. } => {
+            f.matcher = .None
+            f.regex_valid = false
+            return
+        }
+    }
+    f.matcher = .Some(move compiled)
+    f.regex_valid = true
+}
+
+pub fn LogFilter.matches_entry(f: LogFilter, entry: LogEntry) -> bool {
+    let dir_ok = match entry.dir {
+        .Rx => f.show_rx
+        .Tx => f.show_tx
+        .Sys => f.show_sys
+    }
+    if !dir_ok {
+        return false
+    }
+    if f.query.is_empty() {
+        return true
+    }
+    let clean = strip_ansi_str(entry.text)
+    if f.matcher is .Some(m) {
+        if regex.is_match(m, clean) {
+            return true
+        }
+        return regex.is_match(m, entry.hex)
+    }
+    // Case-insensitive substring fallback
+    let needle = std.text.ascii_lower_str(f.query)
+    let hay = std.text.ascii_lower_str(clean)
+    if hay.contains(needle) {
+        return true
+    }
+    std.text.ascii_lower_str(entry.hex).contains(needle)
+}

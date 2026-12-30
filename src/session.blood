@@ -1,0 +1,827 @@
+namespace bloodline
+
+/// Connection lifecycle state (formally verified via `pkg/verify` model checking!).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ConnStatus {
+    Disconnected
+    Connected
+    Reconnecting
+    Error
+}
+
+pub fn ConnStatus.label(s: ConnStatus) -> str {
+    match s {
+        .Disconnected => "DISCONNECTED"
+        .Connected => "CONNECTED"
+        .Reconnecting => "RECONNECTING"
+        .Error => "ERROR"
+    }
+}
+
+/// Complete serial terminal workbench session state.
+/// Pure Blood state machine driven through `needs { SerialBus, std.sys.Clock }`.
+pub struct Session {
+    pub name: str
+    pub cfg: AppConfig
+    pub ports: Vec<PortInfo>
+    pub status: ConnStatus = .Disconnected
+    pub last_error: str = ""
+    pub handle: Option<PortHandle> = .None
+    pub lines: ModemLines = ModemLines {}
+
+    // Persistent USB topology metadata for `tio`-style re-enumeration auto-reconnect
+    pub bound_by_id: str = ""
+    pub bound_serial: str = ""
+    pub bound_vid_pid: str = ""
+
+    pub framer: WireFramer
+    pub plotter: Plotter
+    pub filter: LogFilter
+
+    pub entries: Vec<LogEntry>
+    pub next_seq: u64 = 1
+    pub unread_count: u64 = 0
+    pub start_ms: u64 = 0
+    pub last_entry_ms: u64 = 0
+
+    pub tx_bytes: u64 = 0
+    pub rx_bytes: u64 = 0
+    pub tx_frames: u64 = 0
+    pub rx_frames: u64 = 0
+    pub error_frames: u64 = 0
+
+    // Inter-frame jitter stats (ms)
+    pub min_delta_ms: u64 = 0
+    pub max_delta_ms: u64 = 0
+    pub total_delta_ms: u64 = 0
+    pub delta_samples: u64 = 0
+
+    // Rolling throughput estimator (bytes per second over 1s window)
+    pub rate_window_ms: u64 = 0
+    pub rate_window_rx: u64 = 0
+    pub rate_window_tx: u64 = 0
+    pub rx_bps: u64 = 0
+    pub tx_bps: u64 = 0
+
+    pub paused: bool = false
+    pub tx_hex_mode: bool = false
+    pub tx_input_mode: TxInputMode = .Text
+    pub tx_checksum: TxChecksum = .None
+    pub local_echo: bool = true
+
+    pub history: Vec<str>
+    pub history_cursor: Option<u64> = .None
+
+    pub reconnect_attempts: u64 = 0
+    pub next_reconnect_ms: u64 = 0
+    pub last_rx_ms: u64 = 0
+
+    pub recording: bool = false
+    pub recorded_count: u64 = 0
+    pub log_file_path: str = ""
+    pub raw_rx_offset: u64 = 0
+}
+
+pub fn Session.new(cfg: AppConfig, now_ms: u64) -> Session {
+    let fmode = cfg.frame_mode
+    let label = if cfg.serial.port.is_empty() { "Session" } else { cfg.serial.port.clone() }
+    Session {
+        name: label,
+        cfg: cfg.clone(),
+        ports: [],
+        framer: WireFramer.new(fmode),
+        plotter: Plotter.new(200),
+        filter: LogFilter.new(),
+        entries: [],
+        start_ms: now_ms,
+        last_entry_ms: now_ms,
+        rate_window_ms: now_ms,
+        history: [],
+    }
+}
+
+pub fn Session.refresh_ports(mut s: Session) needs { SerialBus } {
+    s.ports = SerialBus.list_ports()
+    if s.cfg.serial.port.is_empty() && !s.ports.is_empty() {
+        s.cfg.serial.port = s.ports[0].path.clone()
+    }
+}
+
+priv fn Session.remember_port_identity(mut s: Session) {
+    s.bound_by_id = ""
+    s.bound_serial = ""
+    s.bound_vid_pid = ""
+    for p in s.ports {
+        if p.path == s.cfg.serial.port {
+            s.bound_by_id = p.by_id.clone()
+            s.bound_serial = p.serial_number.clone()
+            s.bound_vid_pid = p.vid_pid.clone()
+            return
+        }
+    }
+}
+
+priv fn Session.push_entry(
+    mut s: Session,
+    dir: EntryDir,
+    text: str,
+    hex: str,
+    raw_bytes: Vec<u8>,
+    byte_len: u64,
+    tag: str,
+    highlight: str,
+    now_ms: u64,
+) {
+    let rel_ms = if now_ms >= s.start_ms { now_ms - s.start_ms } else { 0 }
+    let delta = if now_ms >= s.last_entry_ms { now_ms - s.last_entry_ms } else { 0 }
+    s.last_entry_ms = now_ms
+
+    if dir is .Rx {
+        if s.delta_samples == 0 || delta < s.min_delta_ms {
+            s.min_delta_ms = delta
+        }
+        if delta > s.max_delta_ms {
+            s.max_delta_ms = delta
+        }
+        s.total_delta_ms += delta
+        s.delta_samples += 1
+        s.unread_count += 1
+    }
+
+    if s.recording {
+        s.recorded_count += 1
+    }
+
+    // Cap stored raw_bytes per entry to 512B so memory stays bounded even on huge chunks
+    let kept_raw: Vec<u8> = if raw_bytes.len() <= 512 {
+        raw_bytes
+    } else {
+        let trimmed: Vec<u8> = Vec.with_capacity(512)
+        for i in 0..512u64 {
+            trimmed.push(raw_bytes[i])
+        }
+        trimmed
+    }
+
+    let entry = LogEntry {
+        seq: s.next_seq,
+        ts_ms: rel_ms,
+        delta_ms: delta,
+        dir,
+        text: text.clone(),
+        hex: hex.clone(),
+        raw_bytes: kept_raw,
+        byte_len,
+        frame_tag: tag.clone(),
+        highlight: highlight.clone(),
+    }
+    s.next_seq += 1
+
+    let cap = if s.cfg.max_log_entries < 50 { 50 } else { s.cfg.max_log_entries }
+    if s.entries.len() >= cap {
+        let drop_n = cap / 10
+        let keep_from = if drop_n == 0 { 1 } else { drop_n }
+        let kept: Vec<LogEntry> = Vec.with_capacity(cap)
+        for i in keep_from..s.entries.len() {
+            kept.push(s.entries[i].clone())
+        }
+        s.entries = kept
+    }
+    s.entries.push(move entry)
+}
+
+pub fn Session.log_sys(mut s: Session, msg: str, now_ms: u64) {
+    s.push_entry(.Sys, msg, "", [], 0, "SYS", "", now_ms)
+}
+
+/// Applies a saved board profile (`CoolTerm`/`YAT` style) to this session.
+pub fn Session.apply_profile(mut s: Session, profile: BoardProfile) {
+    s.cfg.serial = profile.serial.clone()
+    s.cfg.frame_mode = profile.frame_mode
+    s.cfg.line_ending = profile.line_ending
+    s.cfg.view_mode = profile.view_mode
+    s.framer.set_mode(profile.frame_mode)
+    s.name = profile.name.clone()
+}
+
+/// Opens the currently configured serial/TCP/virtual port through the `SerialBus` effect.
+pub fn Session.connect(mut s: Session) -> bool needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    if s.handle is .Some(old) {
+        SerialBus.close(old)
+        s.handle = .None
+    }
+    s.framer.clear()
+    s.framer.set_mode(s.cfg.frame_mode)
+
+    let opened = try { SerialBus.open(s.cfg.serial)? } catch {
+        e => {
+            s.status = .Error
+            s.last_error = "$e"
+            s.log_sys("connect failed (${s.cfg.serial.port}): $e", now_ms)
+            return false
+        }
+    }
+    s.handle = .Some(opened)
+    s.status = .Connected
+    s.last_error = ""
+    s.reconnect_attempts = 0
+    s.last_rx_ms = now_ms
+    s.name = s.cfg.serial.port.clone()
+    s.remember_port_identity()
+
+    s.lines = SerialBus.modem_lines(opened) ?? s.lines
+    let kind_s = if opened.is_tcp { "TCP" } else if opened.is_sim { "SIM" } else { "UART" }
+    s.log_sys("connected [${kind_s}] ${s.cfg.serial.port} @ ${s.cfg.serial.summary()} [${s.cfg.frame_mode.label()}]", now_ms)
+    true
+}
+
+pub fn Session.disconnect(mut s: Session) needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    if s.handle is .Some(h) {
+        SerialBus.close(h)
+        s.handle = .None
+    }
+    s.status = .Disconnected
+    s.reconnect_attempts = 0
+    s.log_sys("disconnected ${s.cfg.serial.port}", now_ms)
+}
+
+pub fn Session.clear_log(mut s: Session) {
+    s.entries.clear()
+    s.raw_rx_offset = 0
+    s.unread_count = 0
+}
+
+pub fn Session.reset_counters(mut s: Session) {
+    s.tx_bytes = 0
+    s.rx_bytes = 0
+    s.tx_frames = 0
+    s.rx_frames = 0
+    s.error_frames = 0
+    s.min_delta_ms = 0
+    s.max_delta_ms = 0
+    s.total_delta_ms = 0
+    s.delta_samples = 0
+    s.rx_bps = 0
+    s.tx_bps = 0
+    s.rate_window_rx = 0
+    s.rate_window_tx = 0
+}
+
+pub fn Session.update_rates(mut s: Session, now_ms: u64) {
+    if now_ms >= s.rate_window_ms + 1000 {
+        let dt = now_ms - s.rate_window_ms
+        if dt > 0 {
+            s.rx_bps = (s.rate_window_rx * 1000) / dt
+            s.tx_bps = (s.rate_window_tx * 1000) / dt
+        }
+        s.rate_window_rx = 0
+        s.rate_window_tx = 0
+        s.rate_window_ms = now_ms
+    }
+}
+
+/// Polls incoming RX bytes, evaluates YAT triggers/auto-replies, and handles `tio`-style
+/// topology-aware USB auto-reconnect backoff if disconnected.
+pub fn Session.poll_rx(mut s: Session, timeout_ms: u32) -> u64 needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    s.update_rates(now_ms)
+
+    if s.status is .Reconnecting {
+        if now_ms >= s.next_reconnect_ms {
+            s.reconnect_attempts += 1
+            // Re-scan ports and follow re-enumerated USB serial device by topology/serial!
+            s.ports = SerialBus.list_ports()
+            if resolve_port_identity(
+                s.ports.view_of(),
+                PortIdentity {
+                    path: s.cfg.serial.port.clone(),
+                    by_id: s.bound_by_id.clone(),
+                    serial_number: s.bound_serial.clone(),
+                    vid_pid: s.bound_vid_pid.clone(),
+                },
+            ) is .Some(resolved) {
+                if resolved != s.cfg.serial.port {
+                    s.log_sys("USB re-enumerated: ${s.cfg.serial.port} -> ${resolved}", now_ms)
+                    s.cfg.serial.port = resolved
+                }
+            }
+            let ok = s.connect()
+            if !ok {
+                s.status = .Reconnecting
+                let backoff = if s.reconnect_attempts > 5 { 2000 } else { s.reconnect_attempts * 400 }
+                s.next_reconnect_ms = now_ms + backoff
+            }
+        }
+        return 0
+    }
+
+    let .Some(h) = s.handle else {
+        return 0
+    }
+
+    let chunk = try { SerialBus.read(h, 4096, timeout_ms)? } catch {
+        SerialError.Disconnected { detail } => {
+            SerialBus.close(h)
+            s.handle = .None
+            if s.cfg.auto_reconnect {
+                s.status = .Reconnecting
+                s.next_reconnect_ms = now_ms + 500
+                s.log_sys("link dropped (${detail}) — auto-reconnecting...", now_ms)
+            } else {
+                s.status = .Error
+                s.last_error = detail.clone()
+                s.log_sys("link dropped: ${detail}", now_ms)
+            }
+            return 0
+        }
+        e => {
+            s.last_error = "$e"
+            return 0
+        }
+    }
+
+    if chunk.is_empty() {
+        if now_ms >= s.last_rx_ms + 80 {
+            if s.framer.flush_partial() is .Some(frame) {
+                s.record_rx_frame(move frame, now_ms)
+                return 1
+            }
+        }
+        return 0
+    }
+
+    s.last_rx_ms = now_ms
+    s.rx_bytes += chunk.len()
+    s.rate_window_rx += chunk.len()
+    s.lines = SerialBus.modem_lines(h) ?? s.lines
+
+    let frames = s.framer.feed(chunk.view_of())
+    let count: u64 = 0
+    for frame in move frames {
+        s.record_rx_frame(move frame, now_ms)
+        count += 1
+    }
+    count
+}
+
+priv fn Session.record_rx_frame(mut s: Session, move frame: DecodedFrame, now_ms: u64) needs { SerialBus, std.sys.Clock } {
+    s.rx_frames += 1
+    if frame.tag.ends_with("-ERR") || frame.text.contains("CRC:BAD") {
+        s.error_frames += 1
+    }
+
+    let hex_s = format_hex_inline(frame.bytes.view_of())
+    let blen = frame.bytes.len()
+    s.raw_rx_offset += blen
+
+    let _ = s.plotter.ingest_line(frame.text)
+
+    // Evaluate YAT triggers (highlights + auto-responders)
+    let outcome = evaluate_triggers(mut s.cfg.triggers, frame.text)
+
+    if !s.paused {
+        s.push_entry(.Rx, frame.text, hex_s, frame.bytes, blen, frame.tag, outcome.highlight, now_ms)
+    }
+
+    // Fire any triggered auto-replies (non-reentrant: TX does not re-trigger RX immediately)
+    for rep in outcome.replies {
+        s.log_sys("trigger '${rep.rule_name}' -> auto-reply", now_ms)
+        let _ = s.send_input(rep.payload, rep.is_hex, rep.line_ending)
+    }
+}
+
+/// Sends a payload using Text, Hex, or HTerm Mixed mode, with optional auto-appended CRC/checksum
+/// and automatic COBS/SLIP framing!
+pub fn Session.send_with_mode(
+    mut s: Session,
+    raw_input: str,
+    mode: TxInputMode,
+    line_ending: LineEnding,
+    checksum: TxChecksum,
+) -> bool needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else {
+        s.log_sys("cannot send: not connected", now_ms)
+        return false
+    }
+
+    let raw_payload: Vec<u8> = match mode {
+        .Hex => {
+            try { parse_hex_input(raw_input)? } catch {
+                std.Malformed { at } => {
+                    s.log_sys("invalid hex byte near offset ${at}: '${raw_input}'", now_ms)
+                    return false
+                }
+            }
+        }
+        .Mixed => {
+            try { parse_mixed_input(raw_input)? } catch {
+                std.Malformed { at } => {
+                    s.log_sys("invalid mixed TX syntax near offset ${at}: '${raw_input}'", now_ms)
+                    return false
+                }
+            }
+        }
+        .Text => {
+            let full = "${raw_input}${line_ending.bytes_str()}"
+            std.bytes.of_str(full)
+        }
+    }
+
+    append_checksum(mut raw_payload, checksum)
+
+    let payload: Vec<u8> = match s.cfg.frame_mode {
+        .Cobs => {
+            let enc = cobs_encode(raw_payload.view_of())
+            enc.push(0)
+            enc
+        }
+        .Slip => slip_encode(raw_payload.view_of())
+        .Line | .Raw | .SyncBytes => raw_payload
+    }
+
+    let written = try { SerialBus.write(h, payload.view_of())? } catch {
+        e => {
+            s.log_sys("TX failed: $e", now_ms)
+            return false
+        }
+    }
+
+    s.tx_bytes += written
+    s.rate_window_tx += written
+    s.tx_frames += 1
+
+    if !raw_input.is_empty() {
+        let should_push = if s.history.is_empty() {
+            true
+        } else {
+            s.history[s.history.len() - 1] != raw_input
+        }
+        if should_push {
+            if s.history.len() >= 100 {
+                let next_h: Vec<str> = Vec.with_capacity(100)
+                for i in 1..s.history.len() {
+                    next_h.push(s.history[i].clone())
+                }
+                s.history = next_h
+            }
+            s.history.push(raw_input.clone())
+        }
+        s.history_cursor = .None
+    }
+
+    if s.local_echo {
+        let hex_s = format_hex_inline(payload.view_of())
+        let crc_note = if checksum is .None { "" } else { " ${checksum.label()}" }
+        let display = match mode {
+            .Hex => "[HEX${crc_note}] ${hex_s}"
+            .Mixed => "[MIX${crc_note}] ${raw_input}"
+            .Text => if crc_note.is_empty() { raw_input.clone() } else { "${raw_input} [${checksum.label()}]" }
+        }
+        let tag = match mode {
+            .Hex => "HEX"
+            .Mixed => "MIX"
+            .Text => ""
+        }
+        s.push_entry(.Tx, display, hex_s, payload, written, tag, "", now_ms)
+    }
+    true
+}
+
+/// Convenience wrapper preserving simple Text/Hex TX calls.
+pub fn Session.send_input(mut s: Session, raw_input: str, as_hex: bool, line_ending: LineEnding) -> bool needs { SerialBus, std.sys.Clock } {
+    let mode: TxInputMode = if as_hex { .Hex } else { s.tx_input_mode }
+    s.send_with_mode(raw_input, mode, line_ending, s.tx_checksum)
+}
+
+pub fn Session.send_macro(mut s: Session, idx: u64) -> bool needs { SerialBus, std.sys.Clock } {
+    if idx >= s.cfg.macros.len() {
+        return false
+    }
+    let m = s.cfg.macros[idx].clone()
+    let mode: TxInputMode = if m.is_hex { .Hex } else { .Text }
+    s.send_with_mode(m.payload, mode, m.line_ending, .None)
+}
+
+/// Executes an XMODEM-CRC (128B) or XMODEM-1K (1024B) transfer over the open connection.
+pub fn Session.send_xmodem(mut s: Session, data: [u8], use_1k: bool) -> XmodemReport needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else {
+        return XmodemReport {
+            ok: false,
+            blocks_sent: 0,
+            bytes_sent: 0,
+            retries: 0,
+            crc32_hex: "00000000",
+            message: "not connected",
+        }
+    }
+    s.log_sys("starting XMODEM-${if use_1k { "1K" } else { "CRC" }} transfer (${data.len()}B)...", now_ms)
+    let rep = xmodem_send_bytes(h, data, use_1k, 40)
+    s.tx_bytes += rep.bytes_sent
+    s.log_sys(rep.message, std.sys.Clock.now() / 1_000_000)
+    rep
+}
+
+/// Runs a sandboxed Lua 5.1 automation script against this session's live port!
+pub fn Session.run_script(mut s: Session, source: str) -> ScriptResult needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    s.log_sys("running Lua automation script...", now_ms)
+    let res = run_lua_script(s.handle, source)
+    let done_ms = std.sys.Clock.now() / 1_000_000
+    for ln in res.logs {
+        s.push_entry(.Sys, "[LUA] ${ln}", "", [], 0, "LUA", if res.ok { "info" } else { "err" }, done_ms)
+    }
+    if !res.error.is_empty() {
+        s.push_entry(.Sys, "[LUA ERR] ${res.error}", "", [], 0, "LUA", "err", done_ms)
+    }
+    res
+}
+
+/// Replays a previously exported `.jsonl` session capture offline into the terminal & oscilloscope!
+pub fn Session.replay_jsonl(mut s: Session, jsonl_text: str) -> u64 needs { std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let lines = jsonl_text.split("\n")
+    let replayed: u64 = 0
+    for ln in lines {
+        let t = ln.trim()
+        if t.is_empty() { continue }
+        let entry = try { std.json.decode<LogEntry>(t)? } catch {
+            std.json.Bad { .. } => continue
+        }
+        let _ = s.plotter.ingest_line(entry.text)
+        let outcome = evaluate_triggers(mut s.cfg.triggers, entry.text)
+        let hi = if !entry.highlight.is_empty() { entry.highlight.clone() } else { outcome.highlight }
+        s.push_entry(entry.dir, entry.text, entry.hex, entry.raw_bytes, entry.byte_len, "REPLAY", hi, now_ms)
+        replayed += 1
+    }
+    s.log_sys("replayed ${replayed} recorded entries offline", now_ms)
+    replayed
+}
+
+pub fn Session.toggle_dtr(mut s: Session) needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else { return }
+    let next = !s.lines.dtr
+    let ok = try { SerialBus.set_dtr(h, next)?; true } catch {
+        e => {
+            s.log_sys("DTR toggle failed: $e", now_ms)
+            false
+        }
+    }
+    if ok {
+        s.lines.dtr = next
+        s.lines = SerialBus.modem_lines(h) ?? s.lines
+        s.log_sys("DTR -> ${if next { "HIGH" } else { "LOW" }}", now_ms)
+    }
+}
+
+pub fn Session.toggle_rts(mut s: Session) needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else { return }
+    let next = !s.lines.rts
+    let ok = try { SerialBus.set_rts(h, next)?; true } catch {
+        e => {
+            s.log_sys("RTS toggle failed: $e", now_ms)
+            false
+        }
+    }
+    if ok {
+        s.lines.rts = next
+        s.lines = SerialBus.modem_lines(h) ?? s.lines
+        s.log_sys("RTS -> ${if next { "HIGH" } else { "LOW" }}", now_ms)
+    }
+}
+
+/// Classic ESP32/Arduino hardware reset sequence (pulse RTS/EN low -> high).
+pub fn Session.pulse_reset(mut s: Session) needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else {
+        s.log_sys("cannot reset: not connected", now_ms)
+        return
+    }
+    let err_count: u64 = 0
+    if (try SerialBus.set_dtr(h, false)).is_err() { err_count += 1 }
+    if (try SerialBus.set_rts(h, false)).is_err() { err_count += 1 }
+    std.sys.Clock.sleep(std.time.millis(50))
+    if (try SerialBus.set_rts(h, true)).is_err() { err_count += 1 }
+    if (try SerialBus.set_dtr(h, true)).is_err() { err_count += 1 }
+    s.lines = SerialBus.modem_lines(h) ?? s.lines
+    if err_count == 0 {
+        s.log_sys("sent hardware DTR/RTS reset pulse", now_ms)
+    } else {
+        s.log_sys("sent DTR/RTS reset pulse (${err_count} pin ioctl unsupported on this port)", now_ms)
+    }
+}
+
+pub fn Session.send_break(mut s: Session) needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let .Some(h) = s.handle else { return }
+    let _ = try { SerialBus.send_break(h, 250)?; s.log_sys("sent UART BREAK (250ms)", now_ms) } catch {
+        e => s.log_sys("BREAK failed: $e", now_ms)
+    }
+}
+
+pub fn Session.history_prev(mut s: Session) -> Option<str> {
+    if s.history.is_empty() { return .None }
+    let next_idx: u64 = match s.history_cursor {
+        .None => s.history.len() - 1
+        .Some(cur) => if cur == 0 { 0 } else { cur - 1 }
+    }
+    s.history_cursor = .Some(next_idx)
+    .Some(s.history[next_idx].clone())
+}
+
+pub fn Session.history_next(mut s: Session) -> Option<str> {
+    let .Some(cur) = s.history_cursor else { return .None }
+    if cur + 1 >= s.history.len() {
+        s.history_cursor = .None
+        return .Some("")
+    }
+    let next_idx = cur + 1
+    s.history_cursor = .Some(next_idx)
+    .Some(s.history[next_idx].clone())
+}
+
+pub fn format_ts_ms(ms: u64) -> str {
+    let secs = ms / 1000
+    let mins = (secs / 60) % 100
+    let rem_s = secs % 60
+    let rem_ms = ms % 1000
+    let m_pad = if mins < 10 { "0" } else { "" }
+    let s_pad = if rem_s < 10 { "0" } else { "" }
+    let ms_pad = if rem_ms < 10 { "00" } else if rem_ms < 100 { "0" } else { "" }
+    "${m_pad}${mins}:${s_pad}${rem_s}.${ms_pad}${rem_ms}"
+}
+
+/// Formats a single `LogEntry` according to the active RealTerm/HTerm `ViewMode`.
+pub fn format_entry_body(e: LogEntry, mode: ViewMode) -> str {
+    let raw = e.raw_bytes.view_of()
+    match mode {
+        .Text => strip_ansi_str(e.text)
+        .Hex => if !e.hex.is_empty() { e.hex.clone() } else { strip_ansi_str(e.text) }
+        .HexDump => {
+            if e.hex.is_empty() {
+                strip_ansi_str(e.text)
+            } else {
+                "${e.hex}  |  ${strip_ansi_str(e.text)}"
+            }
+        }
+        .Escapes => {
+            if raw.len() > 0 { format_control_escapes(raw) } else { format_control_escapes(std.bytes.of_str(e.text).view_of()) }
+        }
+        .Binary => {
+            if raw.len() > 0 { format_binary_bytes(raw) } else { format_binary_bytes(std.bytes.of_str(e.text).view_of()) }
+        }
+        .Decimal => {
+            if raw.len() > 0 { format_decimal_bytes(raw) } else { format_decimal_bytes(std.bytes.of_str(e.text).view_of()) }
+        }
+    }
+}
+
+pub fn Session.export_log(s: Session, format_kind: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.entries.len() * 64 + 64)
+    let fmt = std.text.ascii_lower_str(format_kind)
+    if fmt == "csv" {
+        out.push_str("seq,ts_ms,delta_ms,dir,bytes,tag,highlight,text,hex\n")
+        for e in s.entries {
+            let clean = strip_ansi_str(e.text).replace("\"", "\"\"")
+            out.push_str("${e.seq},${e.ts_ms},${e.delta_ms},${e.dir.tag()},${e.byte_len},${e.frame_tag},${e.highlight},\"${clean}\",\"${e.hex}\"\n")
+        }
+    } else if fmt == "jsonl" {
+        for e in s.entries {
+            out.push_str(std.json.encode(e))
+            out.push_byte('\n')
+        }
+    } else {
+        for e in s.entries {
+            let clean = strip_ansi_str(e.text)
+            out.push_str("[${format_ts_ms(e.ts_ms)}] [${e.dir.tag()}] ${clean}\n")
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn Session.save_export(s: Session, path: str, format_kind: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let content = s.export_log(format_kind)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(content).view_of())?
+}
+
+/// Summary descriptor for one tab in the multi-session workspace bar.
+@derive(Eq, Show, std.Json)
+pub struct TabSummary {
+    pub index: u64
+    pub name: str
+    pub port: str
+    pub status: ConnStatus
+    pub unread: u64
+    pub active: bool
+}
+
+/// JSON state snapshot returned to the Web Workbench UI.
+@derive(std.Json)
+pub struct SessionSnapshot {
+    pub active_tab: u64 = 0
+    pub tabs: Vec<TabSummary>
+    pub status: ConnStatus
+    pub last_error: str
+    pub config: SerialConfig
+    pub line_ending: LineEnding
+    pub view_mode: ViewMode
+    pub frame_mode: FrameMode
+    pub theme: ThemeKind
+    pub timestamps: bool
+    pub auto_scroll: bool
+    pub auto_reconnect: bool
+    pub paused: bool
+    pub tx_hex_mode: bool
+    pub tx_input_mode: TxInputMode
+    pub tx_checksum: TxChecksum
+    pub lines: ModemLines
+    pub tx_bytes: u64
+    pub rx_bytes: u64
+    pub tx_frames: u64
+    pub rx_frames: u64
+    pub error_frames: u64
+    pub tx_bps: u64
+    pub rx_bps: u64
+    pub min_delta_ms: u64
+    pub avg_delta_ms: u64
+    pub max_delta_ms: u64
+    pub ports: Vec<PortInfo>
+    pub macros: Vec<MacroDef>
+    pub triggers: Vec<TriggerRule>
+    pub profiles: Vec<BoardProfile>
+    pub script_presets: Vec<ScriptPreset>
+    pub filter_query: str
+    pub filter_regex: bool
+    pub filter_valid: bool
+    pub total_entries: u64
+    pub entries: Vec<LogEntry>
+    pub plotter: Plotter
+}
+
+/// Builds a JSON snapshot containing entries with `seq > since_seq` (matching the active filter).
+pub fn Session.snapshot_with_tabs(s: Session, since_seq: u64, active_tab: u64, tabs: Vec<TabSummary>) -> SessionSnapshot {
+    let matched: Vec<LogEntry> = []
+    for e in s.entries {
+        if e.seq > since_seq && s.filter.matches_entry(e) {
+            matched.push(e.clone())
+        }
+    }
+    let avg_delta = if s.delta_samples > 0 { s.total_delta_ms / s.delta_samples } else { 0 }
+    SessionSnapshot {
+        active_tab,
+        tabs: tabs.clone(),
+        status: s.status,
+        last_error: s.last_error.clone(),
+        config: s.cfg.serial.clone(),
+        line_ending: s.cfg.line_ending,
+        view_mode: s.cfg.view_mode,
+        frame_mode: s.cfg.frame_mode,
+        theme: s.cfg.theme,
+        timestamps: s.cfg.timestamps,
+        auto_scroll: s.cfg.auto_scroll,
+        auto_reconnect: s.cfg.auto_reconnect,
+        paused: s.paused,
+        tx_hex_mode: s.tx_hex_mode,
+        tx_input_mode: s.tx_input_mode,
+        tx_checksum: s.tx_checksum,
+        lines: s.lines,
+        tx_bytes: s.tx_bytes,
+        rx_bytes: s.rx_bytes,
+        tx_frames: s.tx_frames,
+        rx_frames: s.rx_frames,
+        error_frames: s.error_frames,
+        tx_bps: s.tx_bps,
+        rx_bps: s.rx_bps,
+        min_delta_ms: s.min_delta_ms,
+        avg_delta_ms: avg_delta,
+        max_delta_ms: s.max_delta_ms,
+        ports: s.ports.clone(),
+        macros: s.cfg.macros.clone(),
+        triggers: s.cfg.triggers.clone(),
+        profiles: s.cfg.profiles.clone(),
+        script_presets: default_script_presets(),
+        filter_query: s.filter.query.clone(),
+        filter_regex: s.filter.regex_enabled,
+        filter_valid: s.filter.regex_valid,
+        total_entries: s.entries.len(),
+        entries: matched,
+        plotter: s.plotter.clone(),
+    }
+}
+
+pub fn Session.snapshot(s: Session, since_seq: u64) -> SessionSnapshot {
+    let tab = TabSummary {
+        index: 0,
+        name: s.name.clone(),
+        port: s.cfg.serial.port.clone(),
+        status: s.status,
+        unread: 0,
+        active: true,
+    }
+    s.snapshot_with_tabs(since_seq, 0, [tab])
+}

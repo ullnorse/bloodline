@@ -1,0 +1,238 @@
+namespace bloodline
+
+// Standard XMODEM-CRC / XMODEM-1K protocol control bytes.
+pub const XM_SOH: u8 = 0x01
+pub const XM_STX: u8 = 0x02
+pub const XM_EOT: u8 = 0x04
+pub const XM_ACK: u8 = 0x06
+pub const XM_NAK: u8 = 0x15
+pub const XM_CAN: u8 = 0x18
+pub const XM_CRC_REQ: u8 = 'C'
+pub const XM_PAD: u8 = 0x1A
+
+/// Result summary of an XMODEM-CRC file/buffer transfer.
+@derive(Eq, Show, std.Json)
+pub struct XmodemReport {
+    pub ok: bool
+    pub blocks_sent: u64
+    pub bytes_sent: u64
+    pub retries: u64
+    pub crc32_hex: str
+    pub message: str
+}
+
+/// Builds a single XMODEM-CRC (128B SOH) or XMODEM-1K (1024B STX) packet frame.
+pub fn xmodem_build_block(seq: u8, payload: [u8], use_1k: bool) -> Vec<u8> {
+    let block_size: u64 = if use_1k { 1024 } else { 128 }
+    let header: u8 = if use_1k { XM_STX } else { XM_SOH }
+    let frame: Vec<u8> = Vec.with_capacity(block_size + 5)
+    frame.push(header)
+    frame.push(seq)
+    frame.push(0xFF - seq)
+
+    let data_buf: Vec<u8> = Vec.with_capacity(block_size)
+    let copy_n = if payload.len() < block_size { payload.len() } else { block_size }
+    for i in 0..copy_n {
+        let b = payload[i]
+        frame.push(b)
+        data_buf.push(b)
+    }
+    for _ in copy_n..block_size {
+        frame.push(XM_PAD)
+        data_buf.push(XM_PAD)
+    }
+
+    let crc = crc16_xmodem(data_buf.view_of())
+    frame.push(((crc >> 8) & 0xFF).to_u8())
+    frame.push((crc & 0xFF).to_u8())
+    frame
+}
+
+/// Validates and extracts `(seq, payload)` from an XMODEM-CRC / XMODEM-1K frame.
+pub fn xmodem_verify_block(frame: [u8]) -> (u8, Vec<u8>) fails { std.Malformed } {
+    if frame.len() < 5 {
+        fail std.Malformed { at: 0 }
+    }
+    let block_size: u64 = match frame[0] {
+        XM_SOH => 128
+        XM_STX => 1024
+        _ => fail std.Malformed { at: 0 }
+    }
+    if frame.len() != block_size + 5 {
+        fail std.Malformed { at: frame.len() }
+    }
+    let seq = frame[1]
+    let inv = frame[2]
+    if (seq ^ inv) != 0xFF {
+        fail std.Malformed { at: 2 }
+    }
+    let data_slice = frame[3..3 + block_size]
+    let expected = crc16_xmodem(data_slice)
+    let got = (frame[3 + block_size].to_u16() << 8) | frame[4 + block_size].to_u16()
+    if expected != got {
+        fail std.Malformed { at: 3 + block_size }
+    }
+    let payload: Vec<u8> = Vec.with_capacity(block_size)
+    for b in data_slice {
+        payload.push(b)
+    }
+    (seq, payload)
+}
+
+/// Sends `data` over an open `PortHandle` using XMODEM-CRC (128B) or XMODEM-1K (1024B).
+/// Waits for receiver `'C'` handshake, transmits blocks with retry on `NAK`, and finishes with `EOT`.
+pub fn xmodem_send_bytes(
+    handle: PortHandle,
+    data: [u8],
+    use_1k: bool,
+    max_wait_polls: u64 = 40,
+) -> XmodemReport needs { SerialBus, std.sys.Clock } {
+    let block_size: u64 = if use_1k { 1024 } else { 128 }
+    let total_crc = crc32_ieee(data)
+    let crc_str = inspect_packet(data).crc32_hex
+
+    // 1. Wait for receiver 'C' (CRC mode ready)
+    let got_c = false
+    for _ in 0..max_wait_polls {
+        let rx = SerialBus.read(handle, 64, 50) ?? []
+        for b in rx {
+            if b == XM_CRC_REQ {
+                got_c = true
+                break
+            }
+            if b == XM_CAN {
+                return XmodemReport {
+                    ok: false,
+                    blocks_sent: 0,
+                    bytes_sent: 0,
+                    retries: 0,
+                    crc32_hex: crc_str,
+                    message: "transfer cancelled by remote receiver (CAN)",
+                }
+            }
+        }
+        if got_c { break }
+        if handle.is_sim {
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+
+    if !got_c {
+        return XmodemReport {
+            ok: false,
+            blocks_sent: 0,
+            bytes_sent: 0,
+            retries: 0,
+            crc32_hex: crc_str,
+            message: "timed out waiting for XMODEM-CRC 'C' handshake from target",
+        }
+    }
+
+    // 2. Transmit blocks sequentially
+    let seq: u8 = 1
+    let offset: u64 = 0
+    let blocks_sent: u64 = 0
+    let retries: u64 = 0
+
+    while offset < data.len() || blocks_sent == 0 {
+        let end = if offset + block_size < data.len() { offset + block_size } else { data.len() }
+        let slice = data[offset..end]
+        let packet = xmodem_build_block(seq, slice, use_1k)
+
+        let block_acked = for _ in 0..6u64 {
+            let wr = try { SerialBus.write(handle, packet.view_of())? } catch {
+                e => {
+                    return XmodemReport {
+                        ok: false,
+                        blocks_sent,
+                        bytes_sent: offset,
+                        retries,
+                        crc32_hex: crc_str,
+                        message: "write failed on block ${seq}: $e",
+                    }
+                }
+            }
+            if wr < packet.len() {
+                retries += 1
+                continue
+            }
+
+            let resp: u8 = 0
+            for _ in 0..20u64 {
+                let rx = SerialBus.read(handle, 32, 50) ?? []
+                for b in rx {
+                    if b == XM_ACK || b == XM_NAK || b == XM_CAN {
+                        resp = b
+                        break
+                    }
+                }
+                if resp != 0 { break }
+            }
+            if resp == XM_ACK {
+                break true
+            }
+            if resp == XM_CAN {
+                return XmodemReport {
+                    ok: false,
+                    blocks_sent,
+                    bytes_sent: offset,
+                    retries,
+                    crc32_hex: crc_str,
+                    message: "remote cancelled transfer during block ${seq}",
+                }
+            }
+            retries += 1
+        } else {
+            false
+        }
+
+        if !block_acked {
+            return XmodemReport {
+                ok: false,
+                blocks_sent,
+                bytes_sent: offset,
+                retries,
+                crc32_hex: crc_str,
+                message: "exceeded retry limit on XMODEM block ${seq}",
+            }
+        }
+
+        blocks_sent += 1
+        offset = end
+        seq = if seq == 255 { 0 } else { seq + 1 }
+        if offset >= data.len() {
+            break
+        }
+    }
+
+    // 3. Send EOT and await final ACK
+    let eot_buf: [u8; 1] = [XM_EOT]
+    let eot_acked = for _ in 0..5u64 {
+        if (try SerialBus.write(handle, eot_buf)).is_err() {
+            retries += 1
+            continue
+        }
+        let acked = for _ in 0..10u64 {
+            let rx = SerialBus.read(handle, 1, 50) ?? []
+            if !rx.is_empty() && rx[0] == XM_ACK {
+                break true
+            }
+        } else { false }
+        if acked { break true }
+    } else {
+        false
+    }
+
+    XmodemReport {
+        ok: eot_acked,
+        blocks_sent,
+        bytes_sent: data.len(),
+        retries,
+        crc32_hex: crc_str,
+        message: if eot_acked {
+            "XMODEM-CRC complete: ${data.len()}B in ${blocks_sent} block(s), CRC32=0x${crc_str} (${total_crc})"
+        } else {
+            "EOT was not acknowledged by remote receiver"
+        },
+    }
+}

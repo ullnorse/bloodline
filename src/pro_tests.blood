@@ -1,0 +1,224 @@
+namespace bloodline
+
+// ============================================================================
+// Pro Feature `pkg/verify` Formal Proofs & Integration Tests
+// ============================================================================
+
+test "verify: XMODEM-CRC 128B and XMODEM-1K 1024B block build/verify roundtrip" {
+    verify.property(verify.TrialOptions { seed: 707, trials: 180, name: "xmodem_block_roundtrip" }) { mut t =>
+        let use_1k = t.pick(2) == 1
+        let max_len: u64 = if use_1k { 1024 } else { 128 }
+        let len = t.pick(max_len)
+        let seq = t.pick(256).to_u8()
+        let payload: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            payload.push(t.pick(256).to_u8())
+        }
+        let block = xmodem_build_block(seq, payload.view_of(), use_1k)
+        let decoded = try { xmodem_verify_block(block.view_of())? } catch {
+            std.Malformed { .. } => return false
+        }
+        let (got_seq, got_data) = decoded
+        if got_seq != seq || got_data.len() != max_len {
+            return false
+        }
+        // First `len` bytes match payload, remaining bytes padded with 0x1A
+        for i in 0..len {
+            if got_data[i] != payload[i] { return false }
+        }
+        for i in len..max_len {
+            if got_data[i] != XM_PAD { return false }
+        }
+        // Single-bit corruption in payload must ALWAYS be caught by CRC-16/XMODEM!
+        block[4] = block[4] ^ 0x01
+        let rejected = try { let _ = xmodem_verify_block(block.view_of())?; false } catch {
+            std.Malformed { .. } => true
+        }
+        rejected
+    }
+}
+
+test "verify: CRC-16 Modbus, CRC-16 XMODEM, and CRC-32 IEEE standard test vectors" {
+    // Standard "123456789" check values across every embedded CRC catalog!
+    let tv = std.bytes.of_str("123456789")
+    assert crc16_modbus(tv.view_of()) == 0x4B37
+    assert crc16_xmodem(tv.view_of()) == 0x31C3
+    assert crc32_ieee(tv.view_of()) == 0xCBF4_3926
+    assert checksum_xor8([0xAA, 0x55, 0xFF]) == 0x00
+    assert checksum_sum8([0xF0, 0x20]) == 0x10
+
+    let ins = inspect_packet([0x34, 0x12, 0x78, 0x56])
+    assert ins.byte_len == 4
+    assert ins.u16_le == .Some(0x1234)
+    assert ins.u16_be == .Some(0x3412)
+    assert ins.u32_le == .Some(0x5678_1234)
+    assert ins.u32_be == .Some(0x3412_7856)
+}
+
+test "realterm & hterm: mixed TX parser, control escapes, binary/decimal radices, and sync framing" {
+    let mixed = parse_mixed_input("0x02 \"AT+VER\\r\\n\" 0x03 AA 55")?
+    let expected: Vec<u8> = [0x02, 'A', 'T', '+', 'V', 'E', 'R', '\r', '\n', 0x03, 0xAA, 0x55]
+    assert mixed == expected
+
+    let esc = format_control_escapes([0x02, 'O', 'K', '\r', '\n', 0x06, 0x00])
+    assert esc == "<STX>OK<CR><LF><ACK><NUL>"
+
+    assert format_binary_bytes([0x41, 0x0F]) == "01000001 00001111"
+    assert format_decimal_bytes([0x00, 0x41, 0xFF]) == "000 065 255"
+
+    // Sync-header packet framing (`AA 55 ... AA 55 ...`)
+    let f = WireFramer.new(.SyncBytes)
+    f.set_sync_header([0xAA, 0x55])
+    let wire: Vec<u8> = [0xAA, 0x55, 0x01, 0x02, 0xAA, 0x55, 0x03, 0x04, 0xAA, 0x55]
+    let frames = f.feed(wire.view_of())
+    assert frames.len() == 2
+    assert frames[0].bytes == [0xAA, 0x55, 0x01, 0x02]
+    assert frames[1].bytes == [0xAA, 0x55, 0x03, 0x04]
+}
+
+test "plotter: parses JSON telemetry lines in addition to key:val and CSV" {
+    let s = parse_telemetry_line("{\"temp\": 25.4, \"hum\": 61.2, \"vbat\": 3.94, \"ok\": true}")
+    assert s.len() == 3
+    assert s[0].name == "temp"
+    assert s[1].name == "hum"
+    assert s[2].name == "vbat"
+}
+
+test "triggers: YAT auto-responder interrupts U-Boot autoboot automatically" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://uboot-xmodem"
+        // Enable the built-in "Stop U-Boot Autoboot" trigger rule!
+        for i in 0..cfg.triggers.len() {
+            if cfg.triggers[i].name == "Stop U-Boot Autoboot" {
+                cfg.triggers[i].enabled = true
+            }
+        }
+        let sess = Session.new(cfg, 0)
+        assert sess.connect()
+        let _ = sess.poll_rx(10)
+        let _ = sess.poll_rx(10)
+
+        let saw_interrupted = false
+        for e in sess.entries {
+            if strip_ansi_str(e.text).contains("Autoboot interrupted") {
+                saw_interrupted = true
+            }
+        }
+        assert saw_interrupted
+        sess.disconnect()
+    }
+}
+
+test "lua & xmodem: sandboxed Lua 5.1 unlocks U-Boot and flashes image via XMODEM-CRC" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://uboot-xmodem"
+        let sess = Session.new(cfg, 0)
+        assert sess.connect()
+
+        let script = """
+        send("\\r")
+        local ok1, p1 = expect("U-Boot>", 1000)
+        assert(ok1, "expected U-Boot prompt")
+        send_line("loadx 0x42000000")
+        local xok, msg = xmodem_send("BLOODLINE_FLASH_PAYLOAD_VERIFIED_OK", false)
+        assert(xok, "expected XMODEM-CRC success: " .. msg)
+        local ok2, p2 = expect("CRC32=", 1000)
+        assert(ok2, "expected target CRC32 summary")
+        log("FLASHED_OK:" .. p2)
+        """
+        let res = sess.run_script(script)
+        assert res.ok
+        let found = false
+        for ln in res.logs {
+            if ln.contains("FLASHED_OK:") && ln.contains("CRC32=") {
+                found = true
+            }
+        }
+        assert found
+        sess.disconnect()
+    }
+}
+
+test "workspace & replay: multi-tab background polling and offline JSONL replay" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let c1 = AppConfig.default_config()
+        c1.serial.port = "sim://esp32-telemetry"
+        let ws = Workspace.new(c1, 0)
+        assert ws.tabs[0].connect()
+
+        let c2 = AppConfig.default_config()
+        c2.serial.port = "sim://cobs-sensor"
+        c2.frame_mode = .Cobs
+        let t2 = ws.add_tab(c2, 0)
+        assert t2 == 1
+        assert ws.tabs[1].connect()
+
+        // Poll all tabs while tab 1 is active: tab 0 accumulates unread RX in background!
+        let got = ws.poll_all()
+        assert got >= 4
+        assert ws.tabs[0].unread_count > 0
+        assert ws.tabs[1].unread_count == 0
+
+        // Export tab 0 as JSONL and replay offline into a fresh disconnected session
+        let exported = ws.tabs[0].export_log("jsonl")
+        let replay_sess = Session.new(AppConfig.default_config(), 100)
+        let n_rep = replay_sess.replay_jsonl(exported)
+        assert n_rep >= 3
+        assert replay_sess.plotter.series.len() >= 3
+
+        ws.disconnect_all()
+    }
+}
+
+test "ports: tio-style persistent USB identity resolves re-enumerated ttyACM number" {
+    let ports: Vec<PortInfo> = [
+        PortInfo {
+            path: "/dev/ttyACM1",
+            kind: "usb-cdc",
+            vid_pid: "303A:1001",
+            serial_number: "ESP32-SER-99",
+            by_id: "/dev/serial/by-id/usb-Espressif_ESP32-if00",
+        },
+    ]
+    let r1 = resolve_port_identity(
+        ports.view_of(),
+        PortIdentity {
+            path: "/dev/ttyACM0",
+            by_id: "/dev/serial/by-id/usb-Espressif_ESP32-if00",
+            serial_number: "ESP32-SER-99",
+            vid_pid: "303A:1001",
+        },
+    )
+    assert r1 == .Some("/dev/ttyACM1")
+}
+
+test "tcp: real loopback TCP raw serial bridge end-to-end through SerialBus.Live" {
+    provide { std.sys.Host, SerialSys, SerialBus.Live } {
+        let (lfd, port) = posix_tcp_listen_loopback()?
+        defer posix_close(lfd)
+
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "tcp://127.0.0.1:${port}"
+        let sess = Session.new(cfg, 0)
+        assert sess.connect()
+
+        let peer_fd = posix_tcp_accept(lfd, 500)?
+        defer posix_close(peer_fd)
+
+        // TX over TCP bridge
+        assert sess.send_with_mode("0x01 0x03 0x00 0x00", .Mixed, .None, .Crc16Modbus)
+        let got_tx = posix_read(peer_fd, 64, 300)?
+        assert got_tx.len() == 6
+
+        // RX over TCP bridge (JSON telemetry!)
+        let msg = std.bytes.of_str("{\"temp\":26.8,\"vbat\":4.12}\r\n")
+        let _ = posix_write(peer_fd, msg.view_of())?
+        let n = sess.poll_rx(300)
+        assert n >= 1
+        assert sess.plotter.series.len() == 2
+
+        sess.disconnect()
+    }
+}

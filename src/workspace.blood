@@ -1,0 +1,91 @@
+namespace bloodline
+
+/// YAT-style Multi-Session / Multi-Port Workspace managing concurrent UART / TCP / Sim tabs.
+pub struct Workspace {
+    pub tabs: Vec<Session>
+    pub active: u64 = 0
+}
+
+pub fn Workspace.new(init_cfg: AppConfig, now_ms: u64) -> Workspace {
+    let s = Session.new(init_cfg, now_ms)
+    Workspace { tabs: [move s], active: 0 }
+}
+
+pub fn Workspace.add_tab(mut w: Workspace, cfg: AppConfig, now_ms: u64) -> u64 needs { SerialBus } {
+    if w.tabs.len() >= 8 {
+        return w.active
+    }
+    let s = Session.new(cfg, now_ms)
+    s.refresh_ports()
+    w.tabs.push(move s)
+    w.active = w.tabs.len() - 1
+    w.active
+}
+
+pub fn Workspace.select_tab(mut w: Workspace, idx: u64) {
+    if idx < w.tabs.len() {
+        w.active = idx
+        w.tabs[idx].unread_count = 0
+    }
+}
+
+pub fn Workspace.close_tab(mut w: Workspace, idx: u64) needs { SerialBus, std.sys.Clock } {
+    if w.tabs.len() <= 1 || idx >= w.tabs.len() {
+        return
+    }
+    w.tabs[idx].disconnect()
+    let next_tabs: Vec<Session> = Vec.with_capacity(w.tabs.len() - 1)
+    let cur = std.mem.take(mut w.tabs)
+    let i: u64 = 0
+    for tab in move cur {
+        if i != idx {
+            next_tabs.push(move tab)
+        }
+        i += 1
+    }
+    w.tabs = next_tabs
+    if w.active >= w.tabs.len() {
+        w.active = w.tabs.len() - 1
+    }
+    w.tabs[w.active].unread_count = 0
+}
+
+/// Polls ALL open sessions so background tabs continue logging telemetry & evaluating triggers!
+pub fn Workspace.poll_all(mut w: Workspace) -> u64 needs { SerialBus, std.sys.Clock } {
+    let total: u64 = 0
+    for i in 0..w.tabs.len() {
+        let got = w.tabs[i].poll_rx(0)
+        if i == w.active {
+            w.tabs[i].unread_count = 0
+        }
+        total += got
+    }
+    total
+}
+
+pub fn Workspace.disconnect_all(mut w: Workspace) needs { SerialBus, std.sys.Clock } {
+    for i in 0..w.tabs.len() {
+        w.tabs[i].disconnect()
+    }
+}
+
+pub fn Workspace.tab_summaries(w: Workspace) -> Vec<TabSummary> {
+    let out: Vec<TabSummary> = Vec.with_capacity(w.tabs.len())
+    for i in 0..w.tabs.len() {
+        let s = w.tabs[i]
+        out.push(TabSummary {
+            index: i,
+            name: s.name.clone(),
+            port: s.cfg.serial.port.clone(),
+            status: s.status,
+            unread: if i == w.active { 0 } else { s.unread_count },
+            active: i == w.active,
+        })
+    }
+    out
+}
+
+pub fn Workspace.snapshot(w: Workspace, since_seq: u64) -> SessionSnapshot {
+    let summaries = w.tab_summaries()
+    w.tabs[w.active].snapshot_with_tabs(since_seq, w.active, summaries)
+}

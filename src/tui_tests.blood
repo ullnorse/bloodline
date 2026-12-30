@@ -1,0 +1,42 @@
+namespace bloodline
+
+test "tui: headless render, connect, plotter, hex view, theme toggle, and help modal" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://esp32-telemetry"
+        let st = TuiState.new(cfg, "/cfg/bloodline.toml", 0)
+        st.session.refresh_ports()
+
+        let app = tui.TestApp.new<TuiMsg>(120, 36)
+        let _ = app.draw { mut v => tui_draw(mut st, mut v) }
+        assert app.contains("BLOODLINE")
+        assert app.contains("CLOSED")
+        assert app.contains("sim://esp32-telemetry")
+
+        // Connect & ingest simulated ESP32 boot + telemetry
+        let _ = tui_handle_msg(mut st, .ToggleConnect)
+        let _ = tui_handle_event(mut st, terminal.Event.Frames { n: 1, mark: 0 })
+        let _ = app.draw { mut v => tui_draw(mut st, mut v) }
+        assert app.contains("CONNECTED")
+        assert app.contains("LIVE OSCILLOSCOPE")
+        assert app.contains("temp:")
+
+        // Fire a macro (`PING`) and poll reply
+        let _ = tui_handle_msg(mut st, .FireMacro(4))
+        let _ = tui_handle_event(mut st, terminal.Event.Frames { n: 2, mark: 0 })
+        let _ = app.draw { mut v => tui_draw(mut st, mut v) }
+        assert app.contains("PONG")
+
+        // Cycle to HEX view and Light theme
+        let _ = tui_handle_msg(mut st, .CycleView)
+        let _ = tui_handle_msg(mut st, .ToggleTheme)
+        let _ = app.draw { mut v => tui_draw(mut st, mut v) }
+        assert app.contains("HEX")
+        assert app.contains("Light")
+
+        // Open Help modal
+        let _ = tui_handle_msg(mut st, .ToggleHelp)
+        let _ = app.draw { mut v => tui_draw(mut st, mut v) }
+        assert app.contains("Serial Hardware Workbench in Blood")
+    }
+}

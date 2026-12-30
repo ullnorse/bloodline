@@ -1,0 +1,465 @@
+namespace bloodline
+
+/// A single extracted `(channel_name, value)` sample from a serial line.
+@derive(Eq, Show, std.Json)
+pub struct PlotSample {
+    pub name: str
+    pub value: f64
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '-'
+        || b == '.'
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_finite_f64(v: f64) -> bool {
+    // NaN fails self-equality; Inf fails finite magnitude bound.
+    v == v && v > -1.0e15 && v < 1.0e15
+}
+
+priv fn is_number_char(b: u8) -> bool {
+    (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.'
+}
+
+/// Extracts top-level numeric fields from a flat JSON object line (e.g. `{"temp":24.3,"hum":58.1}`).
+priv fn parse_json_telemetry(line: str) -> Vec<PlotSample> {
+    let out: Vec<PlotSample> = []
+    let bytes = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '"' {
+            let k_start = i + 1
+            i += 1
+            while i < bytes.len() && bytes[i] != '"' {
+                if bytes[i] == '\\' && i + 1 < bytes.len() {
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+            let k_end = i
+            if i < bytes.len() { i += 1 }
+            while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+            if i < bytes.len() && bytes[i] == ':' {
+                i += 1
+                while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+                let v_start = i
+                while i < bytes.len() && (is_number_char(bytes[i]) || bytes[i] == 'e' || bytes[i] == 'E') {
+                    i += 1
+                }
+                let v_end = i
+                if v_end > v_start && k_end > k_start {
+                    let key_s = line[k_start..k_end]
+                    let val_s = line[v_start..v_end]
+                    let parsed = try { std.num.parse_f64(val_s)? } catch {
+                        std.Malformed { .. } => 0.0 / 0.0
+                    }
+                    if is_finite_f64(parsed) {
+                        out.push(PlotSample { name: key_s.clone(), value: parsed })
+                    }
+                }
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Parses numeric telemetry channels from a serial line.
+/// Supports:
+/// - `temp:24.3 hum:58.1 vbat:3.92`
+/// - `temp=24.3, hum=58.1`
+/// - `>temp:24.3` (Teleplot prefix)
+/// - `12.3, 45.6, 78.9` (Arduino Serial Plotter CSV)
+/// Strips ANSI color codes first and rejects NaN/Inf.
+pub fn parse_telemetry_line(line: str) -> Vec<PlotSample> {
+    let clean = strip_ansi_str(line)
+    let trimmed = clean.trim()
+    if trimmed.is_empty() {
+        return []
+    }
+
+    let samples: Vec<PlotSample> = []
+
+    // Pass 0: JSON telemetry line support (`{"temp": 24.3, "hum": 58.1, "vbat": 3.92}`)
+    if trimmed.starts_with("{") && trimmed.ends_with("}") {
+        let json_samples = parse_json_telemetry(trimmed)
+        if !json_samples.is_empty() {
+            return json_samples
+        }
+    }
+
+    let bytes = std.bytes.of_str(trimmed)
+    let i: u64 = 0
+
+    // Pass 1: look for named `key:val` or `key=val` (with optional `>` Teleplot prefix)
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '>' {
+            i += 1
+            continue
+        }
+        if is_ident_start(b) {
+            let key_start = i
+            while i < bytes.len() && is_ident_byte(bytes[i]) {
+                i += 1
+            }
+            let key_end = i
+            if i < bytes.len() && (bytes[i] == ':' || bytes[i] == '=') {
+                i += 1
+                // Optional spaces after `:`/`=`
+                while i < bytes.len() && bytes[i] == ' ' {
+                    i += 1
+                }
+                let val_start = i
+                while i < bytes.len() && is_number_char(bytes[i]) {
+                    i += 1
+                }
+                let val_end = i
+                if val_end > val_start && key_end > key_start {
+                    let key_s = trimmed[key_start..key_end]
+                    let val_s = trimmed[val_start..val_end]
+                    let parsed = try { std.num.parse_f64(val_s)? } catch {
+                        std.Malformed { .. } => 0.0 / 0.0
+                    }
+                    if is_finite_f64(parsed) {
+                        samples.push(PlotSample { name: key_s.clone(), value: parsed })
+                    }
+                }
+                continue
+            }
+        }
+        i += 1
+    }
+
+    if !samples.is_empty() {
+        return samples
+    }
+
+    // Pass 2: pure CSV / whitespace-separated numbers (e.g. `12.3, 45.6, 78.9`)
+    let norm = trimmed.replace(",", " ")
+    let parts = norm.split(" ")
+    let csv_vals: Vec<f64> = []
+    let all_numeric = for part in parts {
+        let p = part.trim()
+        if p.is_empty() {
+            continue
+        }
+        let parsed = try { std.num.parse_f64(p)? } catch {
+            std.Malformed { .. } => break false
+        }
+        if !is_finite_f64(parsed) {
+            break false
+        }
+        csv_vals.push(parsed)
+    } else {
+        true
+    }
+
+    if all_numeric && !csv_vals.is_empty() && csv_vals.len() <= 16 {
+        for idx in 0..csv_vals.len() {
+            samples.push(PlotSample { name: "ch${idx}", value: csv_vals[idx] })
+        }
+    }
+    samples
+}
+
+/// Bounded per-channel rolling waveform series.
+@derive(std.Json)
+pub struct PlotSeries {
+    pub name: str
+    pub color_idx: u64 = 0
+    pub visible: bool = true
+    pub values: Vec<f64>
+    pub min_val: f64 = 0.0
+    pub max_val: f64 = 0.0
+    pub avg_val: f64 = 0.0
+    pub last_val: f64 = 0.0
+    pub total_count: u64 = 0
+}
+
+pub fn PlotSeries.new(name: str, color_idx: u64) -> PlotSeries {
+    PlotSeries {
+        name: name.clone(),
+        color_idx,
+        visible: true,
+        values: [],
+    }
+}
+
+pub fn PlotSeries.push(mut s: PlotSeries, value: f64, max_points: u64) {
+    if !is_finite_f64(value) || max_points == 0 {
+        return
+    }
+    if s.values.len() >= max_points {
+        // Drop oldest sample while keeping O(max_points) bounded memory
+        let next: Vec<f64> = Vec.with_capacity(max_points)
+        let start = s.values.len() - max_points + 1
+        for i in start..s.values.len() {
+            next.push(s.values[i])
+        }
+        s.values = next
+    }
+    s.values.push(value)
+    s.total_count += 1
+    s.last_val = value
+    s.recompute_stats()
+}
+
+priv fn PlotSeries.recompute_stats(mut s: PlotSeries) {
+    if s.values.is_empty() {
+        s.min_val = 0.0
+        s.max_val = 0.0
+        s.avg_val = 0.0
+        s.last_val = 0.0
+        return
+    }
+    let lo = s.values[0]
+    let hi = s.values[0]
+    let sum = 0.0
+    for v in s.values {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+        sum += v
+    }
+    s.min_val = lo
+    s.max_val = hi
+    s.avg_val = sum / s.values.len().to_f64()
+}
+
+/// Multi-channel live serial plotter state.
+@derive(std.Json)
+pub struct Plotter {
+    pub max_points: u64 = 180
+    pub max_channels: u64 = 12
+    pub paused: bool = false
+    pub series: Vec<PlotSeries>
+}
+
+pub fn Plotter.new(max_points: u64) -> Plotter {
+    Plotter {
+        max_points: if max_points == 0 { 180 } else { max_points },
+        max_channels: 12,
+        paused: false,
+        series: [],
+    }
+}
+
+pub fn Plotter.clear(mut p: Plotter) {
+    p.series.clear()
+}
+
+pub fn Plotter.ingest_line(mut p: Plotter, line: str) -> u64 {
+    if p.paused {
+        return 0
+    }
+    let samples = parse_telemetry_line(line)
+    if samples.is_empty() {
+        return 0
+    }
+    let added: u64 = 0
+    for sample in samples {
+        let found_idx: Option<u64> = .None
+        for i in 0..p.series.len() {
+            if p.series[i].name == sample.name {
+                found_idx = .Some(i)
+                break
+            }
+        }
+        match found_idx {
+            .Some(idx) => {
+                p.series[idx].push(sample.value, p.max_points)
+                added += 1
+            }
+            .None => {
+                if p.series.len() < p.max_channels {
+                    let s = PlotSeries.new(sample.name, p.series.len())
+                    s.push(sample.value, p.max_points)
+                    p.series.push(move s)
+                    added += 1
+                }
+            }
+        }
+    }
+    added
+}
+
+pub fn Plotter.toggle_channel(mut p: Plotter, idx: u64) {
+    if idx < p.series.len() {
+        p.series[idx].visible = !p.series[idx].visible
+    }
+}
+
+/// Computes global `(min, max)` range across all visible series.
+pub fn Plotter.visible_bounds(p: Plotter) -> (f64, f64) {
+    let has_any = false
+    let lo = 0.0
+    let hi = 1.0
+    for s in p.series {
+        if !s.visible || s.values.is_empty() {
+            continue
+        }
+        if !has_any {
+            lo = s.min_val
+            hi = s.max_val
+            has_any = true
+        } else {
+            if s.min_val < lo { lo = s.min_val }
+            if s.max_val > hi { hi = s.max_val }
+        }
+    }
+    if !has_any {
+        return (0.0, 1.0)
+    }
+    if hi - lo < 0.0001 {
+        return (lo - 1.0, hi + 1.0)
+    }
+    let pad = (hi - lo) * 0.08
+    (lo - pad, hi + pad)
+}
+
+/// Formats a compact Unicode sparkline (`▁▂▃▄▅▆▇█`) of the most recent `width` values.
+pub fn sparkline(values: [f64], width: u64) -> str {
+    if values.len() == 0 || width == 0 {
+        return ""
+    }
+    let start = if values.len() > width { values.len() - width } else { 0 }
+    let lo = values[start]
+    let hi = values[start]
+    for i in start..values.len() {
+        let v = values[i]
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    let span = hi - lo
+    let out: str = ""
+    for i in start..values.len() {
+        let norm: f64 = if span < 0.000001 { 0.5 } else { (values[i] - lo) / span }
+        let idx = (norm * 7.0 + 0.5).to_i64()
+        let ch = match idx {
+            0 => "▁"
+            1 => "▂"
+            2 => "▃"
+            3 => "▄"
+            4 => "▅"
+            5 => "▆"
+            6 => "▇"
+            _ => "█"
+        }
+        out.push(ch)
+    }
+    out
+}
+
+/// Formats a floating-point number cleanly to 2 decimal places for UI legends.
+pub fn format_f64_2(v: f64) -> str {
+    if !is_finite_f64(v) {
+        return "NaN"
+    }
+    let neg = v < 0.0
+    let abs_v = if neg { 0.0 - v } else { v }
+    let scaled = (abs_v * 100.0 + 0.5).to_i64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    if neg { "-${whole}.${pad}${frac}" } else { "${whole}.${pad}${frac}" }
+}
+
+/// Renders a high-resolution multi-row Unicode Braille waveform chart (`width` x `height` cells,
+/// giving `2*width` x `4*height` subpixel resolution!) for the TUI Plotter canvas.
+pub fn render_braille_plot(p: Plotter, width: u64, height: u64) -> Vec<str> {
+    if width == 0 || height == 0 {
+        return []
+    }
+    let total_cells = width * height
+    let masks: Vec<u8> = Vec.filled<u8>(total_cells, 0)
+
+    let sub_w = width * 2
+    let sub_h = height * 4
+
+    // Braille dot bit mapping:
+    // col 0: rows 0..3 -> bits 0,1,2,6 (0x01, 0x02, 0x04, 0x40)
+    // col 1: rows 0..3 -> bits 3,4,5,7 (0x08, 0x10, 0x20, 0x80)
+    // Auto-normalize each channel to its own range so mixed-unit streams (e.g. V, C, %, dBm)
+    // all show crisp full-height waveforms simultaneously.
+    for s in p.series {
+        if !s.visible || s.values.is_empty() {
+            continue
+        }
+        let s_lo = s.min_val
+        let s_hi = s.max_val
+        let s_span = if s_hi - s_lo < 0.0001 { 1.0 } else { s_hi - s_lo }
+        let n = s.values.len()
+        let start = if n > sub_w { n - sub_w } else { 0 }
+        let count = n - start
+        let prev_y: Option<u64> = .None
+        for k in 0..count {
+            let x = sub_w - count + k
+            let v = s.values[start + k]
+            let norm = if s_hi - s_lo < 0.0001 { 0.5 } else { (v - s_lo) / s_span }
+            let clamped = if norm < 0.0 { 0.0 } else if norm > 1.0 { 1.0 } else { norm }
+            let y_inv = (clamped * (sub_h - 1).to_f64() + 0.5).to_u64()
+            let y = if y_inv >= sub_h { 0 } else { (sub_h - 1) - y_inv }
+
+            // Connect vertically from previous y so waveforms look crisp & continuous
+            let y_from = match prev_y {
+                .Some(py) => if py < y { py } else { y }
+                .None => y
+            }
+            let y_to = match prev_y {
+                .Some(py) => if py > y { py } else { y }
+                .None => y
+            }
+            for yy in y_from..=y_to {
+                let cx = x / 2
+                let cy = yy / 4
+                if cx < width && cy < height {
+                    let dx = x % 2
+                    let dy = yy % 4
+                    let bit: u8 = if dx == 0 {
+                        match dy {
+                            0 => 0x01
+                            1 => 0x02
+                            2 => 0x04
+                            _ => 0x40
+                        }
+                    } else {
+                        match dy {
+                            0 => 0x08
+                            1 => 0x10
+                            2 => 0x20
+                            _ => 0x80
+                        }
+                    }
+                    let idx = cy * width + cx
+                    masks[idx] = masks[idx] | bit
+                }
+            }
+            prev_y = .Some(y)
+        }
+    }
+
+    let rows: Vec<str> = Vec.with_capacity(height)
+    for row in 0..height {
+        let out = std.bytes.Bytes.with_capacity(width * 3)
+        for col in 0..width {
+            let m = masks[row * width + col]
+            // Unicode Braille U+2800..U+28FF encoded directly as 3-byte UTF-8:
+            // U+2800 + m = 0xE2, 0xA0 | (m >> 6), 0x80 | (m & 0x3F)
+            out.push_byte(0xE2)
+            out.push_byte(0xA0 | (m >> 6))
+            out.push_byte(0x80 | (m & 0x3F))
+        }
+        rows.push(out.to_str() ?? "")
+    }
+    rows
+}

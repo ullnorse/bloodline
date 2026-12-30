@@ -1,0 +1,376 @@
+namespace bloodline
+
+/// Maxim/Dallas CRC-8 (polynomial 0x31, reflected 0x8C) commonly used in embedded UART frames.
+pub fn crc8_maxim(data: [u8]) -> u8 {
+    let crc: u8 = 0
+    for b in data {
+        let cur = crc ^ b
+        for _ in 0..8u64 {
+            if (cur & 1) != 0 {
+                cur = (cur >> 1) ^ 0x8C
+            } else {
+                cur = cur >> 1
+            }
+        }
+        crc = cur
+    }
+    crc
+}
+
+/// Consistent Overhead Byte Stuffing (COBS) encoder.
+/// Output never contains a 0x00 delimiter byte.
+pub fn cobs_encode(data: [u8]) -> Vec<u8> {
+    if data.len() == 0 {
+        return [1]
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len() + data.len() / 254 + 2)
+    let code_idx: u64 = 0
+    out.push(0)
+    let code: u8 = 1
+
+    for b in data {
+        if b == 0 {
+            out[code_idx] = code
+            code_idx = out.len()
+            out.push(0)
+            code = 1
+        } else {
+            out.push(b)
+            code += 1
+            if code == 0xFF {
+                out[code_idx] = code
+                code_idx = out.len()
+                out.push(0)
+                code = 1
+            }
+        }
+    }
+    out[code_idx] = code
+    out
+}
+
+/// Consistent Overhead Byte Stuffing (COBS) decoder (expects packet without trailing 0x00).
+pub fn cobs_decode(encoded: [u8]) -> Vec<u8> fails { std.Malformed } {
+    if encoded.len() == 0 {
+        fail std.Malformed { at: 0 }
+    }
+    let out: Vec<u8> = Vec.with_capacity(encoded.len())
+    let idx: u64 = 0
+    while idx < encoded.len() {
+        let code = encoded[idx]
+        if code == 0 {
+            fail std.Malformed { at: idx }
+        }
+        idx += 1
+        let count = (code - 1).to_u64()
+        if idx + count > encoded.len() {
+            fail std.Malformed { at: idx }
+        }
+        for _ in 0..count {
+            let b = encoded[idx]
+            if b == 0 {
+                fail std.Malformed { at: idx }
+            }
+            out.push(b)
+            idx += 1
+        }
+        if code < 0xFF && idx < encoded.len() {
+            out.push(0)
+        }
+    }
+    out
+}
+
+pub const SLIP_END: u8 = 0xC0
+pub const SLIP_ESC: u8 = 0xDB
+pub const SLIP_ESC_END: u8 = 0xDC
+pub const SLIP_ESC_ESC: u8 = 0xDD
+
+/// RFC 1055 SLIP frame encoder (wraps payload with leading & trailing END bytes).
+pub fn slip_encode(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + 4)
+    out.push(SLIP_END)
+    for b in data {
+        if b == SLIP_END {
+            out.push(SLIP_ESC)
+            out.push(SLIP_ESC_END)
+        } else if b == SLIP_ESC {
+            out.push(SLIP_ESC)
+            out.push(SLIP_ESC_ESC)
+        } else {
+            out.push(b)
+        }
+    }
+    out.push(SLIP_END)
+    out
+}
+
+/// RFC 1055 SLIP frame decoder (decodes bytes inside a frame, without surrounding END).
+pub fn slip_decode(encoded: [u8]) -> Vec<u8> fails { std.Malformed } {
+    let out: Vec<u8> = Vec.with_capacity(encoded.len())
+    let i: u64 = 0
+    while i < encoded.len() {
+        let b = encoded[i]
+        if b == SLIP_END {
+            fail std.Malformed { at: i }
+        } else if b == SLIP_ESC {
+            if i + 1 >= encoded.len() {
+                fail std.Malformed { at: i }
+            }
+            let next = encoded[i + 1]
+            if next == SLIP_ESC_END {
+                out.push(SLIP_END)
+            } else if next == SLIP_ESC_ESC {
+                out.push(SLIP_ESC)
+            } else {
+                fail std.Malformed { at: i + 1 }
+            }
+            i += 2
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Decoded frame produced by the streaming `WireFramer`.
+@derive(Eq, Show)
+pub struct DecodedFrame {
+    pub bytes: Vec<u8>
+    pub text: str
+    pub tag: str
+}
+
+/// Lossy UTF-8 decoder that preserves valid UTF-8 sequences and replaces invalid bytes with `?`.
+pub fn bytes_to_display_text(data: [u8]) -> str {
+    if data.len() == 0 {
+        return ""
+    }
+    if std.bytes.is_valid_utf8(data) {
+        return std.text.from_utf8_slice(data) ?? ""
+    }
+    let out = std.bytes.Bytes.with_capacity(data.len())
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        if b < 0x80 {
+            out.push_byte(b)
+            i += 1
+        } else {
+            // Check 2/3/4-byte valid UTF-8 sequence
+            let seq_len: u64 = if (b & 0xE0) == 0xC0 {
+                2
+            } else if (b & 0xF0) == 0xE0 {
+                3
+            } else if (b & 0xF8) == 0xF0 {
+                4
+            } else {
+                0
+            }
+            if seq_len > 0 && i + seq_len <= data.len() {
+                let slice = data[i..i + seq_len]
+                let ok = std.bytes.is_valid_utf8(slice)
+                if ok {
+                    out.push_bytes(slice)
+                    i += seq_len
+                    continue
+                }
+            }
+            out.push_byte('?')
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Incremental framing & UTF-8 reassembly engine for Line, Raw, COBS, SLIP, and SyncBytes protocols.
+pub struct WireFramer {
+    pub mode: FrameMode = .Line
+    pub max_frame_bytes: u64 = 4096
+    pub sync_header: Vec<u8>
+    pub buf: Vec<u8>
+}
+
+pub fn WireFramer.new(mode: FrameMode) -> WireFramer {
+    WireFramer { mode, max_frame_bytes: 4096, sync_header: [0xAA, 0x55], buf: [] }
+}
+
+pub fn WireFramer.set_sync_header(mut f: WireFramer, header: [u8]) {
+    if header.len() > 0 {
+        let next: Vec<u8> = Vec.with_capacity(header.len())
+        for b in header { next.push(b) }
+        f.sync_header = next
+    }
+}
+
+pub fn WireFramer.clear(mut f: WireFramer) {
+    f.buf.clear()
+}
+
+pub fn WireFramer.set_mode(mut f: WireFramer, mode: FrameMode) {
+    if f.mode != mode {
+        f.mode = mode
+        f.buf.clear()
+    }
+}
+
+priv fn trim_trailing_cr(mut bytes: Vec<u8>) {
+    while !bytes.is_empty() && bytes[bytes.len() - 1] == '\r' {
+        let last = bytes.len() - 1
+        bytes.truncate(last)
+    }
+}
+
+/// Feeds incoming wire bytes and returns any completed frames.
+pub fn WireFramer.feed(mut f: WireFramer, chunk: [u8]) -> Vec<DecodedFrame> {
+    let frames: Vec<DecodedFrame> = []
+    if chunk.len() == 0 {
+        return frames
+    }
+
+    match f.mode {
+        .Raw => {
+            let owned: Vec<u8> = Vec.with_capacity(chunk.len())
+            for b in chunk {
+                owned.push(b)
+            }
+            let text = bytes_to_display_text(owned.view_of())
+            frames.push(DecodedFrame { bytes: owned, text, tag: "RAW" })
+        }
+        .Line => {
+            for b in chunk {
+                if b == '\n' {
+                    let line = std.mem.take(mut f.buf)
+                    trim_trailing_cr(mut line)
+                    let text = bytes_to_display_text(line.view_of())
+                    frames.push(DecodedFrame { bytes: line, text, tag: "" })
+                } else {
+                    f.buf.push(b)
+                    if f.buf.len() >= f.max_frame_bytes {
+                        let line = std.mem.take(mut f.buf)
+                        let text = bytes_to_display_text(line.view_of())
+                        frames.push(DecodedFrame { bytes: line, text, tag: "WRAP" })
+                    }
+                }
+            }
+        }
+        .Cobs => {
+            for b in chunk {
+                if b == 0 {
+                    if !f.buf.is_empty() {
+                        let raw = std.mem.take(mut f.buf)
+                        let decoded = try { cobs_decode(raw.view_of())? } catch {
+                            std.Malformed { .. } => {
+                                let txt = "COBS ERR (${raw.len()}B): ${format_hex_inline(raw.view_of())}"
+                                frames.push(DecodedFrame { bytes: raw, text: txt, tag: "COBS-ERR" })
+                                continue
+                            }
+                        }
+                        let txt = format_cobs_summary(decoded.view_of())
+                        frames.push(DecodedFrame { bytes: decoded, text: txt, tag: "COBS" })
+                    }
+                } else {
+                    f.buf.push(b)
+                    if f.buf.len() >= f.max_frame_bytes {
+                        let raw = std.mem.take(mut f.buf)
+                        let txt = "COBS OVERFLOW (${raw.len()}B)"
+                        frames.push(DecodedFrame { bytes: raw, text: txt, tag: "COBS-ERR" })
+                    }
+                }
+            }
+        }
+        .Slip => {
+            for b in chunk {
+                if b == SLIP_END {
+                    if !f.buf.is_empty() {
+                        let raw = std.mem.take(mut f.buf)
+                        let decoded = try { slip_decode(raw.view_of())? } catch {
+                            std.Malformed { .. } => {
+                                let txt = "SLIP ERR (${raw.len()}B): ${format_hex_inline(raw.view_of())}"
+                                frames.push(DecodedFrame { bytes: raw, text: txt, tag: "SLIP-ERR" })
+                                continue
+                            }
+                        }
+                        let txt = "SLIP[${decoded.len()}B] ${format_hex_inline(decoded.view_of())}"
+                        frames.push(DecodedFrame { bytes: decoded, text: txt, tag: "SLIP" })
+                    }
+                } else {
+                    f.buf.push(b)
+                    if f.buf.len() >= f.max_frame_bytes {
+                        let raw = std.mem.take(mut f.buf)
+                        let txt = "SLIP OVERFLOW (${raw.len()}B)"
+                        frames.push(DecodedFrame { bytes: raw, text: txt, tag: "SLIP-ERR" })
+                    }
+                }
+            }
+        }
+        .SyncBytes => {
+            // RealTerm-style sync header packet framing (splits whenever `sync_header` re-appears).
+            let hlen = f.sync_header.len()
+            for b in chunk {
+                f.buf.push(b)
+                if hlen > 0 && f.buf.len() > hlen {
+                    let tail_start = f.buf.len() - hlen
+                    let matches = for k in 0..hlen {
+                        if f.buf[tail_start + k] != f.sync_header[k] {
+                            break false
+                        }
+                    } else {
+                        true
+                    }
+                    if matches {
+                        let packet: Vec<u8> = Vec.with_capacity(tail_start)
+                        for k in 0..tail_start {
+                            packet.push(f.buf[k])
+                        }
+                        let next_buf: Vec<u8> = Vec.with_capacity(hlen)
+                        for k in 0..hlen {
+                            next_buf.push(f.sync_header[k])
+                        }
+                        f.buf = next_buf
+                        let txt = "SYNC[${packet.len()}B] ${format_hex_inline(packet.view_of())}"
+                        frames.push(DecodedFrame { bytes: packet, text: txt, tag: "SYNC" })
+                    }
+                }
+                if f.buf.len() >= f.max_frame_bytes {
+                    let packet = std.mem.take(mut f.buf)
+                    let txt = "SYNC[${packet.len()}B] ${format_hex_inline(packet.view_of())}"
+                    frames.push(DecodedFrame { bytes: packet, text: txt, tag: "SYNC" })
+                }
+            }
+        }
+    }
+    frames
+}
+
+/// Flushes any partial line buffer (e.g. prompt without newline after a short idle timeout).
+pub fn WireFramer.flush_partial(mut f: WireFramer) -> Option<DecodedFrame> {
+    if f.buf.is_empty() || !(f.mode is .Line) {
+        return .None
+    }
+    let line = std.mem.take(mut f.buf)
+    trim_trailing_cr(mut line)
+    let text = bytes_to_display_text(line.view_of())
+    .Some(DecodedFrame { bytes: line, text, tag: "PART" })
+}
+
+priv fn format_cobs_summary(payload: [u8]) -> str {
+    // Recognize the simulator's 7-byte IMU telemetry frame [0xAA, seq, t_hi, t_lo, v_hi, v_lo, crc8]
+    if payload.len() == 7 && payload[0] == 0xAA {
+        let calc = crc8_maxim(payload[0..6])
+        let ok = calc == payload[6]
+        let seq = payload[1].to_u64()
+        let temp_c100 = (payload[2].to_u64() << 8) | payload[3].to_u64()
+        let vbat_mv = (payload[4].to_u64() << 8) | payload[5].to_u64()
+        let t_w = temp_c100 / 100
+        let t_f = temp_c100 % 100
+        let t_pad = if t_f < 10 { "0" } else { "" }
+        let v_w = vbat_mv / 1000
+        let v_f = (vbat_mv % 1000) / 10
+        let v_pad = if v_f < 10 { "0" } else { "" }
+        let crc_tag = if ok { "CRC:OK" } else { "CRC:BAD" }
+        return "seq=${seq} temp:${t_w}.${t_pad}${t_f} vbat:${v_w}.${v_pad}${v_f} [${crc_tag}]"
+    }
+    "COBS[${payload.len()}B] ${format_hex_inline(payload)}"
+}

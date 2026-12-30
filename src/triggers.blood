@@ -1,0 +1,60 @@
+namespace bloodline
+
+/// An automated TX response emitted when a `TriggerRule` matches an incoming RX line.
+@derive(Eq, Show)
+pub struct TriggerReply {
+    pub rule_name: str
+    pub payload: str
+    pub is_hex: bool
+    pub line_ending: LineEnding
+}
+
+/// Evaluation outcome of all active trigger rules against one incoming line.
+@derive(Eq, Show)
+pub struct TriggerOutcome {
+    pub highlight: str
+    pub replies: Vec<TriggerReply>
+}
+
+priv fn rule_matches(rule: TriggerRule, clean_line: str) -> bool {
+    if !rule.enabled || rule.pattern.is_empty() {
+        return false
+    }
+    if rule.is_regex {
+        let compiled = try { regex.Matcher.compile(rule.pattern, regex.CompileOptions {})? } catch {
+            regex.Refused { .. } => {
+                let needle = std.text.ascii_lower_str(rule.pattern)
+                return std.text.ascii_lower_str(clean_line).contains(needle)
+            }
+        }
+        return regex.is_match(compiled, clean_line)
+    }
+    std.text.ascii_lower_str(clean_line).contains(std.text.ascii_lower_str(rule.pattern))
+}
+
+/// Evaluates all YAT-style trigger rules against an incoming RX line, incrementing hit counts,
+/// selecting the highest-priority highlight tag, and queueing any auto-responder replies.
+pub fn evaluate_triggers(mut rules: Vec<TriggerRule>, raw_line: str) -> TriggerOutcome {
+    let clean = strip_ansi_str(raw_line)
+    let highlight: str = ""
+    let replies: Vec<TriggerReply> = []
+
+    for i in 0..rules.len() {
+        if rule_matches(rules[i], clean) {
+            rules[i].hit_count += 1
+            if highlight.is_empty() && !rules[i].highlight.is_empty() {
+                highlight = rules[i].highlight.clone()
+            }
+            if !rules[i].reply.is_empty() {
+                replies.push(TriggerReply {
+                    rule_name: rules[i].name.clone(),
+                    payload: rules[i].reply.clone(),
+                    is_hex: rules[i].reply_is_hex,
+                    line_ending: rules[i].reply_line_ending,
+                })
+            }
+        }
+    }
+
+    TriggerOutcome { highlight, replies }
+}

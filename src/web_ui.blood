@@ -1,0 +1,1118 @@
+namespace bloodline
+
+/// Returns the complete self-contained BloodLine Pro Graphical Hardware Workbench HTML page.
+/// Unifies Tera Term (Lua expect/send + XMODEM-CRC + TCP), RealTerm (6 radices + CRC/struct inspector),
+/// HTerm (mixed TX + auto-CRC + macros), YAT (multi-tab sessions + triggers/auto-replies),
+/// tio (USB by-id topology reconnect), and Serial Studio / Teleplot (60fps normalized oscilloscope).
+pub fn web_workbench_html() -> str {
+    r##"<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BloodLine — Serial Terminal &amp; Hardware Workbench</title>
+<style>
+:root {
+  --bg: #0b0f16;
+  --panel: #111824;
+  --panel-alt: #182233;
+  --border: #263348;
+  --border-hi: #f43f5e;
+  --fg: #e6edf3;
+  --dim: #7f8ea3;
+  --brand: #f43f5e;
+  --brand-glow: rgba(244, 63, 94, 0.28);
+  --ok: #3fb950;
+  --warn: #e3b341;
+  --err: #f85149;
+  --rx: #38bdf8;
+  --tx: #f6b73c;
+  --sys: #c084fc;
+  --mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+html[data-theme="light"] {
+  --bg: #f1f5f9;
+  --panel: #ffffff;
+  --panel-alt: #e8eef5;
+  --border: #cbd5e1;
+  --border-hi: #e11d48;
+  --fg: #0f172a;
+  --dim: #64748b;
+  --brand: #e11d48;
+  --brand-glow: rgba(225, 29, 72, 0.16);
+  --ok: #15803d;
+  --warn: #b45309;
+  --err: #dc2626;
+  --rx: #0284c7;
+  --tx: #c2410c;
+  --sys: #7e22ce;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 13px; overflow: hidden; }
+.app { display: grid; grid-template-rows: 46px 34px 1fr 28px; height: 100vh; }
+
+/* Header */
+header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 10px;
+}
+.brand-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand-pill {
+  background: linear-gradient(135deg, var(--brand), #be123c);
+  color: #fff; font-weight: 800; letter-spacing: 0.08em; font-size: 11.5px;
+  padding: 4px 9px; border-radius: 6px; box-shadow: 0 0 14px var(--brand-glow);
+  user-select: none;
+}
+.status-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 10.5px;
+  background: var(--panel-alt); border: 1px solid var(--border);
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.status-Connected .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.status-Connected { color: var(--ok); border-color: rgba(63,185,80,0.45); }
+.status-Reconnecting .dot { background: var(--warn); }
+.status-Reconnecting { color: var(--warn); }
+.status-Error .dot { background: var(--err); }
+.status-Error { color: var(--err); }
+.hdr-meta { font-family: var(--mono); font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hdr-actions { display: flex; align-items: center; gap: 6px; }
+
+/* Multi-Session Tab Bar (YAT MDI) */
+.tabbar {
+  display: flex; align-items: center; gap: 4px; padding: 0 12px;
+  background: var(--bg); border-bottom: 1px solid var(--border); overflow-x: auto;
+}
+.tab-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 6px 6px 0 0; font-family: var(--mono); font-size: 11.5px;
+  background: var(--panel-alt); border: 1px solid var(--border); border-bottom: none;
+  color: var(--dim); cursor: pointer; user-select: none;
+}
+.tab-item.active { background: var(--panel); color: var(--fg); border-color: var(--brand); font-weight: 700; }
+.tab-badge { background: var(--brand); color: #fff; font-size: 10px; padding: 0 5px; border-radius: 999px; }
+.tab-close { opacity: 0.6; font-weight: 700; padding: 0 2px; }
+.tab-close:hover { opacity: 1; color: var(--err); }
+.tab-add { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
+
+button, select, input, textarea {
+  font-family: inherit; font-size: 12px; color: var(--fg);
+  background: var(--panel-alt); border: 1px solid var(--border);
+  border-radius: 6px; padding: 4px 9px; outline: none;
+  transition: border-color 0.12s, background 0.12s;
+}
+button { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+button:hover { border-color: var(--brand); }
+button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+button.ok { background: var(--ok); border-color: var(--ok); color: #06130a; }
+button.danger { background: var(--err); border-color: var(--err); color: #fff; }
+button.warn { background: var(--warn); border-color: var(--warn); color: #161002; }
+button.active { border-color: var(--rx); background: rgba(56, 189, 248, 0.16); color: var(--rx); }
+
+/* Workspace */
+.workspace { display: grid; grid-template-columns: 1fr 340px; min-height: 0; overflow: hidden; }
+.main-col { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-right: 1px solid var(--border); }
+.toolbar, .inspector-bar, .tx-bar { flex-shrink: 0; }
+.terminal-wrap {
+  position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 6px 10px;
+  font-family: var(--mono); font-size: 12.2px; line-height: 1.48;
+  background: var(--bg);
+}
+.log-row {
+  display: grid; grid-template-columns: auto auto 1fr; gap: 7px; padding: 1px 5px;
+  border-radius: 4px; align-items: baseline; cursor: pointer; border-left: 2px solid transparent;
+}
+.log-row:hover { background: var(--panel-alt); }
+.log-row.selected { background: rgba(56, 189, 248, 0.12); border-left-color: var(--rx); }
+.log-row.hl-err { background: rgba(248, 81, 73, 0.12); border-left-color: var(--err); }
+.log-row.hl-warn { background: rgba(227, 179, 65, 0.11); border-left-color: var(--warn); }
+.log-row.hl-ok { border-left-color: var(--ok); }
+.log-row.hl-info { border-left-color: var(--rx); }
+.log-ts { color: var(--dim); font-size: 11px; user-select: none; white-space: nowrap; }
+.log-dir { font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; user-select: none; text-align: center; min-width: 28px; }
+.dir-Rx { color: var(--rx); background: rgba(56, 189, 248, 0.13); }
+.dir-Tx { color: var(--tx); background: rgba(246, 183, 60, 0.15); }
+.dir-Sys { color: var(--sys); background: rgba(192, 132, 252, 0.15); }
+.log-body { white-space: pre-wrap; word-break: break-all; }
+.log-tag { color: var(--sys); font-weight: 700; margin-right: 5px; }
+.hex-dump-block { color: var(--rx); white-space: pre; font-size: 11.8px; }
+
+/* RealTerm Packet & CRC Inspector Strip */
+.inspector-bar {
+  display: none; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px; padding: 5px 10px; background: var(--panel-alt);
+  border-top: 1px solid var(--rx); font-family: var(--mono); font-size: 11px;
+}
+.inspector-bar.open { display: flex; }
+.ins-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ins-chip { background: var(--panel); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; }
+.ins-chip b { color: var(--rx); }
+
+/* Oscilloscope */
+.toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 5px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.tool-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.filter-input { width: 185px; font-family: var(--mono); padding: 4px 7px; }
+.filter-input.invalid { border-color: var(--warn); }
+
+.plotter-panel {
+  display: flex; flex-direction: column; height: 225px; flex-shrink: 0; min-height: 0; overflow: hidden;
+  background: var(--panel); border-top: 1px solid var(--border);
+}
+.plot-hidden .plotter-panel { display: none; }
+.plot-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 10px; border-bottom: 1px solid var(--border); gap: 6px; flex-wrap: wrap;
+}
+.plot-legend { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.ch-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
+  border-radius: 999px; font-family: var(--mono); font-size: 11px; font-weight: 700;
+  background: var(--panel-alt); border: 1px solid var(--border); cursor: pointer;
+}
+.ch-pill.off { opacity: 0.4; }
+.ch-dot { width: 7px; height: 7px; border-radius: 50%; }
+.plot-canvas-wrap { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+canvas#scope { width: 100%; height: 100%; display: block; }
+.scope-readout {
+  position: absolute; top: 5px; right: 8px; font-family: var(--mono); font-size: 11px;
+  color: var(--dim); background: rgba(11,15,22,0.78); padding: 2px 7px; border-radius: 4px;
+  pointer-events: none;
+}
+
+/* TX Bar */
+.tx-bar {
+  display: flex; align-items: center; gap: 5px; padding: 7px 10px;
+  background: var(--panel); border-top: 1px solid var(--border);
+}
+.tx-input { flex: 1; font-family: var(--mono); padding: 6px 9px; font-size: 12.5px; }
+.tx-input:focus { border-color: var(--brand); }
+
+/* Right Sidebar + Pro Tabs */
+aside {
+  background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.side-tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+  padding: 8px 10px 6px 10px; border-bottom: 1px solid var(--border);
+}
+.side-tab { justify-content: center; font-size: 11.5px; padding: 5px 4px; }
+.side-tab.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.side-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.side-pane { display: none; flex-direction: column; gap: 10px; }
+.side-pane.active { display: flex; }
+
+.card {
+  background: var(--panel-alt); border: 1px solid var(--border);
+  border-radius: 8px; padding: 9px; display: flex; flex-direction: column; gap: 7px;
+}
+.card-title {
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--brand);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.field-grid { display: grid; grid-template-columns: 78px 1fr; gap: 5px; align-items: center; }
+.field-grid label { color: var(--dim); font-size: 11.2px; }
+.field-grid select, .field-grid input { width: 100%; background: var(--panel); }
+.port-meta { font-family: var(--mono); font-size: 10.8px; color: var(--dim); word-break: break-word; }
+.pin-row { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.led-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.led {
+  text-align: center; padding: 3px 2px; border-radius: 5px; font-family: var(--mono);
+  font-size: 10px; font-weight: 700; background: var(--panel); border: 1px solid var(--border); color: var(--dim);
+}
+.led.on { color: var(--ok); border-color: rgba(63,185,80,0.5); background: rgba(63,185,80,0.12); }
+.macro-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.macro-btn { justify-content: center; font-family: var(--mono); font-size: 11px; padding: 5px; background: var(--panel); }
+.export-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+
+/* Triggers list */
+.trig-row {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+  padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+}
+.trig-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.trig-pat { font-family: var(--mono); font-size: 11px; color: var(--rx); word-break: break-all; }
+.trig-hits { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--panel-alt); }
+
+/* Lua editor */
+textarea.code-box {
+  width: 100%; min-height: 180px; font-family: var(--mono); font-size: 11.5px; line-height: 1.45;
+  background: var(--bg); color: var(--fg); padding: 8px; resize: vertical;
+}
+.script-out {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  padding: 7px; font-family: var(--mono); font-size: 11px; max-height: 160px; overflow-y: auto;
+  white-space: pre-wrap; color: var(--ok);
+}
+.script-out.err { color: var(--err); border-color: var(--err); }
+
+/* Footer */
+footer {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11px; color: var(--dim);
+}
+footer strong { color: var(--fg); }
+.a-30 { color: #6e7681; } .a-31 { color: #f85149; } .a-32 { color: #3fb950; }
+.a-33 { color: #e3b341; } .a-34 { color: #58a6ff; } .a-35 { color: #d2a8ff; }
+.a-36 { color: #39c5cf; } .a-37 { color: #e6edf3; } .a-bold { font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand-wrap">
+      <div class="brand-pill">BLOODLINE</div>
+      <div id="statusPill" class="status-pill status-Disconnected">
+        <span class="dot"></span><span id="statusText">DISCONNECTED</span>
+      </div>
+      <div id="hdrMeta" class="hdr-meta">sim://esp32-telemetry · 115200 8-N-1 · Line</div>
+    </div>
+    <div class="hdr-actions">
+      <button id="btnConn" class="ok" onclick="toggleConnect()">Connect</button>
+      <button id="btnPlotToggle" class="active" onclick="togglePlotPanel()">Plotter</button>
+      <button id="btnTheme" onclick="toggleTheme()">Theme: Dark</button>
+    </div>
+  </header>
+
+  <div id="tabbar" class="tabbar"></div>
+
+  <div class="workspace">
+    <div id="mainCol" class="main-col">
+      <div class="toolbar">
+        <div class="tool-group">
+          <button id="vText" class="active" onclick="setView('Text')">TEXT</button>
+          <button id="vHex" onclick="setView('Hex')">HEX</button>
+          <button id="vDump" onclick="setView('HexDump')">DUMP</button>
+          <button id="vEsc" onclick="setView('Escapes')">ESC</button>
+          <button id="vBin" onclick="setView('Binary')">BIN</button>
+          <button id="vDec" onclick="setView('Decimal')">DEC</button>
+          <button id="btnTs" class="active" onclick="toggleSetting('timestamps')">TS</button>
+          <button id="btnAutoScroll" class="active" onclick="toggleSetting('auto_scroll')">Scroll</button>
+          <button id="btnPause" onclick="toggleSetting('paused')">Pause</button>
+        </div>
+        <div class="tool-group">
+          <input id="filterInput" class="filter-input" placeholder="Regex / text filter..." oninput="onFilterInput()" />
+          <button id="btnRegex" class="active" onclick="toggleRegex()">.*</button>
+          <button onclick="copyLog()">Copy</button>
+          <button onclick="clearTarget('log')">Clear</button>
+        </div>
+      </div>
+
+      <div id="terminal" class="terminal-wrap"></div>
+
+      <div id="inspectorBar" class="inspector-bar">
+        <div id="insChips" class="ins-chips">Click any packet row to inspect CRCs &amp; packed integers</div>
+        <button style="padding:2px 7px;" onclick="closeInspector()">×</button>
+      </div>
+
+      <div class="plotter-panel">
+        <div class="plot-header">
+          <div id="plotLegend" class="plot-legend">
+            <span style="color:var(--dim);font-size:11px;">Live Oscilloscope — auto-plots <code>key:val</code>, <code>key=val</code>, <code>&gt;key:val</code>, JSON &amp; CSV</span>
+          </div>
+          <div class="tool-group">
+            <button id="btnNorm" class="active" onclick="toggleNorm()">Norm</button>
+            <button id="btnPlotPause" onclick="togglePlotPause()">Hold</button>
+            <button onclick="clearTarget('plot')">Clear</button>
+          </div>
+        </div>
+        <div class="plot-canvas-wrap">
+          <canvas id="scope"></canvas>
+          <div id="scopeReadout" class="scope-readout">60fps canvas</div>
+        </div>
+      </div>
+
+      <div class="tx-bar">
+        <button id="btnTxMode" class="active" onclick="cycleTxMode()" title="Cycle Text / Hex / HTerm Mixed">TXT</button>
+        <input id="txInput" class="tx-input" placeholder="Type command and press Enter (Up/Down for history)..." onkeydown="onTxKey(event)" />
+        <select id="selChecksum" onchange="setChecksum(this.value)" title="Auto-append wire checksum / CRC">
+          <option value="None">NoCRC</option>
+          <option value="Xor8">+XOR8</option>
+          <option value="Sum8">+SUM8</option>
+          <option value="Crc8Maxim">+CRC8</option>
+          <option value="Crc16Modbus">+MOD16</option>
+          <option value="Crc16Xmodem">+XMOD16</option>
+          <option value="Crc32">+CRC32</option>
+        </select>
+        <select id="selLineEnd" onchange="setLineEnd(this.value)">
+          <option value="None">None</option>
+          <option value="Lf" selected>+LF</option>
+          <option value="Cr">+CR</option>
+          <option value="CrLf">+CRLF</option>
+        </select>
+        <button class="primary" onclick="sendTx()">Send</button>
+      </div>
+    </div>
+
+    <aside>
+      <div class="side-tabs">
+        <button id="stLink" class="side-tab active" onclick="switchSide('link')">Link</button>
+        <button id="stTrig" class="side-tab" onclick="switchSide('triggers')">Triggers</button>
+        <button id="stLua" class="side-tab" onclick="switchSide('lua')">Lua</button>
+        <button id="stXmod" class="side-tab" onclick="switchSide('xmodem')">XMODEM</button>
+      </div>
+      <div class="side-body">
+        <!-- TAB 1: LINK, PROFILES, PINS, MACROS, EXPORT/REPLAY -->
+        <div id="pane-link" class="side-pane active">
+          <div class="card">
+            <div class="card-title">
+              <span>Board Profiles</span>
+              <button style="padding:2px 7px;font-size:10.5px;" onclick="refreshPorts()">Refresh Ports</button>
+            </div>
+            <div style="display:flex;gap:5px;">
+              <select id="selProfile" style="flex:1;background:var(--panel);"></select>
+              <button onclick="applySelectedProfile()">Load</button>
+            </div>
+            <select id="selPort" onchange="onPortSelect()" style="background:var(--panel);"></select>
+            <input id="customPort" placeholder="Or custom path / tcp://host:port" style="background:var(--panel);font-family:var(--mono);" />
+            <div id="portMeta" class="port-meta">Built-in ESP32-C6 Telemetry &amp; Shell simulator</div>
+            <div class="field-grid">
+              <label>Baud rate</label>
+              <select id="selBaud">
+                <option value="300">300</option><option value="1200">1200</option><option value="2400">2400</option>
+                <option value="4800">4800</option><option value="9600">9600</option><option value="19200">19200</option>
+                <option value="38400">38400</option><option value="57600">57600</option>
+                <option value="115200" selected>115200</option><option value="230400">230400</option>
+                <option value="460800">460800</option><option value="500000">500000</option>
+                <option value="921600">921600</option><option value="1000000">1000000</option>
+                <option value="2000000">2000000</option>
+              </select>
+              <label>Custom baud</label>
+              <input id="customBaud" type="number" min="0" placeholder="Linux termios2" />
+              <label>Data / Par</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                <select id="selData"><option value="Five">5</option><option value="Six">6</option><option value="Seven">7</option><option value="Eight" selected>8</option></select>
+                <select id="selParity"><option value="None" selected>None</option><option value="Odd">Odd</option><option value="Even">Even</option></select>
+              </div>
+              <label>Stop / Flow</label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;">
+                <select id="selStop"><option value="One" selected>1</option><option value="Two">2</option></select>
+                <select id="selFlow"><option value="None" selected>None</option><option value="Software">XON</option><option value="Hardware">RTS</option></select>
+              </div>
+              <label>Framing</label>
+              <select id="selFrame" onchange="setFrameMode(this.value)">
+                <option value="Line" selected>Line (LF/CRLF)</option>
+                <option value="Raw">Raw Chunks</option>
+                <option value="Cobs">COBS Binary</option>
+                <option value="Slip">SLIP (RFC 1055)</option>
+                <option value="SyncBytes">Sync Header (AA 55)</option>
+              </select>
+            </div>
+            <button id="btnAutoReconn" class="active" style="justify-content:center;" onclick="toggleSetting('auto_reconnect')">Auto-Reconnect (by-id): ON</button>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>Hardware Pins &amp; Modem LEDs</span></div>
+            <div class="pin-row">
+              <button id="btnDtr" onclick="pinAction('dtr')">DTR: HIGH</button>
+              <button id="btnRts" onclick="pinAction('rts')">RTS: HIGH</button>
+            </div>
+            <div class="pin-row">
+              <button class="warn" style="justify-content:center;" onclick="pinAction('reset')">ESP32 Reset</button>
+              <button style="justify-content:center;" onclick="pinAction('break')">UART Break</button>
+            </div>
+            <div class="led-grid">
+              <div id="ledCts" class="led">CTS</div>
+              <div id="ledDsr" class="led">DSR</div>
+              <div id="ledDcd" class="led">DCD</div>
+              <div id="ledRi" class="led">RI</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>Quick Macros &amp; Auto-Send</span></div>
+            <div id="macroGrid" class="macro-grid"></div>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <span style="color:var(--dim);font-size:11px;">Repeat ms:</span>
+              <input id="autoMs" type="number" min="100" value="1000" style="width:72px;font-family:var(--mono);background:var(--panel);" />
+              <button id="btnAutoSend" style="flex:1;justify-content:center;" onclick="toggleAutoSend()">Start</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title"><span>Capture Export &amp; Replay</span></div>
+            <div class="export-row">
+              <button style="justify-content:center;" onclick="downloadExport('log')">.LOG</button>
+              <button style="justify-content:center;" onclick="downloadExport('csv')">.CSV</button>
+              <button style="justify-content:center;" onclick="downloadExport('jsonl')">.JSONL</button>
+            </div>
+            <input type="file" id="replayFile" accept=".jsonl,.txt" style="display:none" onchange="uploadReplay(event)" />
+            <button style="justify-content:center;" onclick="document.getElementById('replayFile').click()">Replay Saved .JSONL Capture</button>
+          </div>
+        </div>
+
+        <!-- TAB 2: YAT TRIGGERS & AUTO-RESPONDERS -->
+        <div id="pane-triggers" class="side-pane">
+          <div class="card">
+            <div class="card-title">
+              <span>Triggers &amp; Auto-Replies</span>
+              <button style="padding:2px 6px;font-size:10.5px;" onclick="postJson('/api/triggers',{action:'reset_counts'}).then(()=>pollNow(false))">Reset Hits</button>
+            </div>
+            <div id="trigList" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><span>Add Trigger Rule</span></div>
+            <input id="trName" placeholder="Rule name (e.g. Auto Login)" style="background:var(--panel);" />
+            <input id="trPat" placeholder="Regex or substring pattern" style="background:var(--panel);font-family:var(--mono);" />
+            <input id="trReply" placeholder="Optional auto-reply text" style="background:var(--panel);font-family:var(--mono);" />
+            <div style="display:flex;gap:5px;">
+              <select id="trHl" style="flex:1;background:var(--panel);">
+                <option value="info">Highlight: Info</option>
+                <option value="ok">Highlight: OK (Green)</option>
+                <option value="warn">Highlight: Warn (Amber)</option>
+                <option value="err">Highlight: Error (Red)</option>
+                <option value="">No highlight</option>
+              </select>
+              <button class="primary" onclick="addTrigger()">Add</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: SANDBOXED LUA 5.1 AUTOMATION (TERA TERM / TIO) -->
+        <div id="pane-lua" class="side-pane">
+          <div class="card">
+            <div class="card-title"><span>Lua 5.1 Automation (pkg/lua)</span></div>
+            <div style="display:flex;gap:5px;">
+              <select id="selLuaPreset" style="flex:1;background:var(--panel);"></select>
+              <button onclick="loadLuaPreset()">Load</button>
+            </div>
+            <textarea id="luaCode" class="code-box" spellcheck="false"></textarea>
+            <div style="font-size:10.5px;color:var(--dim);font-family:var(--mono);">
+              API: send, send_line, send_hex, send_mixed, expect(pat,ms), sleep(ms), reset, set_dtr, set_rts, xmodem_send, crc8/16/32, log
+            </div>
+            <button id="btnRunLua" class="primary" style="justify-content:center;" onclick="runLuaScript()">Run Sandboxed Lua Script</button>
+            <div id="luaOut" class="script-out">Ready. Pick a preset or write Lua expect/send automation.</div>
+          </div>
+        </div>
+
+        <!-- TAB 4: XMODEM-CRC / XMODEM-1K BOOTLOADER FLASHER -->
+        <div id="pane-xmodem" class="side-pane">
+          <div class="card">
+            <div class="card-title"><span>XMODEM-CRC / 1K Transfer</span></div>
+            <p style="font-size:11.5px;color:var(--dim);line-height:1.4;">
+              Streams binary firmware blocks (128B SOH or 1024B STX) with CRC-16/XMODEM handshake (<code>'C'</code>, <code>ACK</code>/<code>NAK</code>, <code>EOT</code>). Try connecting to <code>sim://uboot-xmodem</code> and running <code>loadx</code>!
+            </p>
+            <textarea id="xmPayload" class="code-box" style="min-height:110px;">BLOODLINE_FIRMWARE_IMAGE_V0.2_VERIFIED_PAYLOAD</textarea>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="xmMode" style="flex:1;background:var(--panel);">
+                <option value="128">XMODEM-CRC (128B SOH)</option>
+                <option value="1024">XMODEM-1K (1024B STX)</option>
+              </select>
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim);">
+                <input type="checkbox" id="xmHex" /> Hex
+              </label>
+            </div>
+            <button class="primary" style="justify-content:center;" onclick="runXmodem()">Send XMODEM Transfer</button>
+            <div id="xmOut" class="script-out">Idle.</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    <div id="footerLeft">BloodLine · <strong>Blood</strong> · Lua 5.1 · XMODEM-CRC · pkg/verify</div>
+    <div id="footerRight">TX: <strong>0 B</strong> | RX: <strong>0 B</strong> | Δ 0ms</div>
+  </footer>
+</div>
+
+<script>
+const PALETTE = ['#f43f5e', '#38bdf8', '#34d399', '#fbbf24', '#c084fc', '#fb7185', '#22d3ee', '#a3e635'];
+let appState = null;
+let allEntries = [];
+let lastSeq = 0;
+let lastTab = -1;
+let selectedSeq = null;
+let txHistory = [];
+let histPos = -1;
+let plotVisible = true;
+let plotNormalized = true;
+let autoSendTimer = null;
+let filterDebounce = null;
+let hoverX = null;
+let luaInitialized = false;
+
+function escHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderAnsi(raw) {
+  let out = '', cls = [], last = 0, m;
+  const re = /\x1b\[([0-9;]*)m/g;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) {
+      const seg = escHtml(raw.slice(last, m.index));
+      out += cls.length ? `<span class="${cls.join(' ')}">${seg}</span>` : seg;
+    }
+    for (const c of (m[1] || '0').split(';')) {
+      const n = parseInt(c, 10);
+      if (n === 0 || isNaN(n)) cls = [];
+      else if (n === 1) { if (!cls.includes('a-bold')) cls.push('a-bold'); }
+      else if (n >= 30 && n <= 37) cls = cls.filter(x => !x.startsWith('a-3')).concat('a-' + n);
+    }
+    last = re.lastIndex;
+  }
+  if (last < raw.length) {
+    const seg = escHtml(raw.slice(last));
+    out += cls.length ? `<span class="${cls.join(' ')}">${seg}</span>` : seg;
+  }
+  return out;
+}
+
+function fmtTs(ms) {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s/60)%100).padStart(2,'0')}:${String(s%60).padStart(2,'0')}.${String(ms%1000).padStart(3,'0')}`;
+}
+
+function entryBytes(e) {
+  if (e.raw_bytes && e.raw_bytes.length) return e.raw_bytes;
+  if (e.hex) return e.hex.trim().split(/\s+/).filter(Boolean).map(h => parseInt(h, 16));
+  return Array.from(new TextEncoder().encode(e.text || ''));
+}
+
+function formatHexDump(hexStr, textStr) {
+  if (!hexStr) return escHtml(textStr);
+  const bytes = hexStr.trim().split(/\s+/).filter(Boolean);
+  let rows = [];
+  for (let off = 0; off < bytes.length; off += 16) {
+    const sl = bytes.slice(off, off + 16);
+    const addr = off.toString(16).toUpperCase().padStart(6, '0');
+    const left = sl.slice(0, 8).join(' ').padEnd(23, ' ');
+    const right = sl.slice(8, 16).join(' ').padEnd(23, ' ');
+    const ascii = sl.map(h => { const v = parseInt(h, 16); return (v >= 32 && v <= 126) ? String.fromCharCode(v) : '.'; }).join('');
+    rows.push(`${addr}  ${left}  ${right}  |${escHtml(ascii)}|`);
+  }
+  return `<span class="hex-dump-block">${rows.join('\n')}</span>`;
+}
+
+function formatEscapesJs(bytes) {
+  const names = {0:'NUL',1:'SOH',2:'STX',3:'ETX',4:'EOT',6:'ACK',9:'TAB',10:'LF',13:'CR',21:'NAK',24:'CAN',27:'ESC',127:'DEL'};
+  return bytes.map(b => {
+    if (names[b]) return `<span style="color:var(--warn)">&lt;${names[b]}&gt;</span>`;
+    if (b >= 32 && b <= 126) return escHtml(String.fromCharCode(b));
+    return `<span style="color:var(--sys)">&lt;0x${b.toString(16).toUpperCase().padStart(2,'0')}&gt;</span>`;
+  }).join('');
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  return r.json();
+}
+
+function switchSide(name) {
+  ['link','triggers','lua','xmodem'].forEach(k => {
+    document.getElementById('pane-' + k).className = 'side-pane' + (k === name ? ' active' : '');
+  });
+  document.getElementById('stLink').className = 'side-tab' + (name === 'link' ? ' active' : '');
+  document.getElementById('stTrig').className = 'side-tab' + (name === 'triggers' ? ' active' : '');
+  document.getElementById('stLua').className = 'side-tab' + (name === 'lua' ? ' active' : '');
+  document.getElementById('stXmod').className = 'side-tab' + (name === 'xmodem' ? ' active' : '');
+}
+
+function renderTabs(st) {
+  const bar = document.getElementById('tabbar');
+  const html = st.tabs.map(t => {
+    const dotCol = t.status === 'Connected' ? 'var(--ok)' : t.status === 'Error' ? 'var(--err)' : 'var(--dim)';
+    const badge = t.unread > 0 ? `<span class="tab-badge">${t.unread}</span>` : '';
+    const close = st.tabs.length > 1 ? `<span class="tab-close" onclick="event.stopPropagation();closeTab(${t.index})">×</span>` : '';
+    return `<div class="tab-item ${t.active ? 'active' : ''}" onclick="selectTab(${t.index})"><span class="dot" style="background:${dotCol}"></span>${escHtml(t.name)}${badge}${close}</div>`;
+  }).join('');
+  bar.innerHTML = html + `<button class="tab-add" onclick="addTab()">+ New Tab</button>`;
+}
+
+function syncControls(st) {
+  document.documentElement.setAttribute('data-theme', st.theme === 'Light' ? 'light' : 'dark');
+  document.getElementById('btnTheme').textContent = 'Theme: ' + st.theme;
+  renderTabs(st);
+
+  const pill = document.getElementById('statusPill');
+  pill.className = 'status-pill status-' + st.status;
+  document.getElementById('statusText').textContent = st.status.toUpperCase();
+
+  const btnConn = document.getElementById('btnConn');
+  const active = st.status === 'Connected' || st.status === 'Reconnecting';
+  btnConn.textContent = active ? 'Disconnect' : 'Connect';
+  btnConn.className = active ? 'danger' : 'ok';
+
+  const dBits = { Five:'5', Six:'6', Seven:'7', Eight:'8' }[st.config.data_bits] || '8';
+  const par = { None:'N', Odd:'O', Even:'E' }[st.config.parity] || 'N';
+  const sBits = { One:'1', Two:'2' }[st.config.stop_bits] || '1';
+  document.getElementById('hdrMeta').textContent = `${st.config.port} · ${st.config.baud_rate} ${dBits}-${par}-${sBits} · ${st.frame_mode}`;
+
+  // Profiles
+  const selProf = document.getElementById('selProfile');
+  if (selProf.options.length !== st.profiles.length) {
+    selProf.innerHTML = st.profiles.map((p, idx) => `<option value="${idx}">${escHtml(p.name)}</option>`).join('');
+  }
+
+  // Ports
+  const selPort = document.getElementById('selPort');
+  if (selPort.options.length !== st.ports.length) {
+    selPort.innerHTML = st.ports.map(p => `<option value="${escHtml(p.path)}">${escHtml(p.product ? p.path + ' — ' + p.product : p.path)}</option>`).join('');
+  }
+  if (Array.from(selPort.options).some(o => o.value === st.config.port)) selPort.value = st.config.port;
+  onPortSelect();
+
+  // View modes
+  const vm = st.view_mode;
+  document.getElementById('vText').className = vm === 'Text' ? 'active' : '';
+  document.getElementById('vHex').className = vm === 'Hex' ? 'active' : '';
+  document.getElementById('vDump').className = vm === 'HexDump' ? 'active' : '';
+  document.getElementById('vEsc').className = vm === 'Escapes' ? 'active' : '';
+  document.getElementById('vBin').className = vm === 'Binary' ? 'active' : '';
+  document.getElementById('vDec').className = vm === 'Decimal' ? 'active' : '';
+
+  document.getElementById('btnTs').className = st.timestamps ? 'active' : '';
+  document.getElementById('btnAutoScroll').className = st.auto_scroll ? 'active' : '';
+  document.getElementById('btnPause').className = st.paused ? 'warn' : '';
+  document.getElementById('btnPause').textContent = st.paused ? 'Paused' : 'Pause';
+
+  const modeLbl = { Text:'TXT', Hex:'HEX', Mixed:'MIX' }[st.tx_input_mode] || 'TXT';
+  const btnTx = document.getElementById('btnTxMode');
+  btnTx.textContent = modeLbl;
+  btnTx.className = st.tx_input_mode === 'Hex' ? 'warn' : st.tx_input_mode === 'Mixed' ? 'primary' : 'active';
+  document.getElementById('txInput').placeholder =
+    st.tx_input_mode === 'Hex' ? 'Hex bytes (e.g. DE AD BE EF 0D 0A)...' :
+    st.tx_input_mode === 'Mixed' ? 'HTerm mixed (e.g. 0x02 "AT+VER" \\r\\n 0x03)...' :
+    'Type command and press Enter (Up/Down for history)...';
+
+  document.getElementById('selChecksum').value = st.tx_checksum;
+  document.getElementById('selLineEnd').value = st.line_ending;
+  document.getElementById('selFrame').value = st.frame_mode;
+  document.getElementById('btnAutoReconn').textContent = 'Auto-Reconnect (by-id): ' + (st.auto_reconnect ? 'ON' : 'OFF');
+  document.getElementById('btnAutoReconn').className = st.auto_reconnect ? 'active' : '';
+  document.getElementById('btnRegex').className = st.filter_regex ? 'active' : '';
+  document.getElementById('filterInput').className = 'filter-input' + (st.filter_valid ? '' : ' invalid');
+
+  // Pins
+  const dtr = document.getElementById('btnDtr');
+  dtr.textContent = 'DTR: ' + (st.lines.dtr ? 'HIGH' : 'LOW');
+  dtr.className = st.lines.dtr ? 'ok' : '';
+  const rts = document.getElementById('btnRts');
+  rts.textContent = 'RTS: ' + (st.lines.rts ? 'HIGH' : 'LOW');
+  rts.className = st.lines.rts ? 'ok' : '';
+  document.getElementById('ledCts').className = 'led' + (st.lines.cts ? ' on' : '');
+  document.getElementById('ledDsr').className = 'led' + (st.lines.dsr ? ' on' : '');
+  document.getElementById('ledDcd').className = 'led' + (st.lines.dcd ? ' on' : '');
+  document.getElementById('ledRi').className = 'led' + (st.lines.ri ? ' on' : '');
+
+  // Macros
+  const mGrid = document.getElementById('macroGrid');
+  if (mGrid.children.length !== st.macros.length) {
+    mGrid.innerHTML = '';
+    st.macros.forEach((m, idx) => {
+      const b = document.createElement('button');
+      b.className = 'macro-btn';
+      b.textContent = m.name;
+      b.title = m.is_hex ? `HEX: ${m.payload}` : m.payload;
+      b.onclick = () => fireMacro(idx);
+      mGrid.appendChild(b);
+    });
+  }
+
+  // Triggers
+  const tList = document.getElementById('trigList');
+  tList.innerHTML = st.triggers.map((t, idx) => `
+    <div class="trig-row">
+      <div class="trig-top">
+        <strong style="font-size:11.5px;color:${t.enabled ? 'var(--fg)' : 'var(--dim)'}">${escHtml(t.name)}</strong>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <span class="trig-hits">${t.hit_count} hits</span>
+          <button style="padding:1px 6px;font-size:10.5px;" class="${t.enabled ? 'ok' : ''}" onclick="toggleTrigger(${idx})">${t.enabled ? 'ON' : 'OFF'}</button>
+        </div>
+      </div>
+      <div class="trig-pat">/${escHtml(t.pattern)}/${t.reply ? ' → ' + escHtml(JSON.stringify(t.reply)) : ''}</div>
+    </div>
+  `).join('');
+
+  // Lua presets
+  const selLua = document.getElementById('selLuaPreset');
+  if (!luaInitialized && st.script_presets && st.script_presets.length) {
+    selLua.innerHTML = st.script_presets.map((p, idx) => `<option value="${idx}">${escHtml(p.name)}</option>`).join('');
+    document.getElementById('luaCode').value = st.script_presets[0].code;
+    luaInitialized = true;
+  }
+
+  document.getElementById('btnPlotPause').textContent = st.plotter.paused ? 'Resume' : 'Hold';
+  document.getElementById('btnPlotPause').className = st.plotter.paused ? 'warn' : '';
+  renderLegend(st.plotter);
+
+  document.getElementById('footerRight').innerHTML =
+    `TX: <strong>${st.tx_bytes} B</strong> (${st.tx_bps} B/s) &nbsp;|&nbsp; RX: <strong>${st.rx_bytes} B</strong> (${st.rx_bps} B/s) &nbsp;|&nbsp; Err: <strong>${st.error_frames}</strong> &nbsp;|&nbsp; Δ <strong>${st.avg_delta_ms}ms</strong> (max ${st.max_delta_ms}ms)`;
+}
+
+function renderTerminal(forceRebuild) {
+  if (!appState) return;
+  const term = document.getElementById('terminal');
+  if (allEntries.length === 0) {
+    if (forceRebuild) {
+      term.innerHTML = `<div style="color:var(--dim);padding:28px;text-align:center;">No serial entries yet. Connect a UART, <code>tcp://host:port</code>, or virtual <code>sim://</code> lab device.</div>`;
+    }
+    return;
+  }
+  const vm = appState.view_mode;
+  const rowsHtml = allEntries.map(e => {
+    const tsHtml = appState.timestamps ? `<span class="log-ts">${fmtTs(e.ts_ms)}</span>` : `<span class="log-ts"></span>`;
+    const tagHtml = (e.frame_tag && e.frame_tag !== e.dir.toUpperCase()) ? `<span class="log-tag">[${escHtml(e.frame_tag)}]</span>` : '';
+    let body = '';
+    if (vm === 'Hex') {
+      body = `<span style="color:var(--rx)">${escHtml(e.hex || e.text)}</span>`;
+    } else if (vm === 'HexDump') {
+      body = formatHexDump(e.hex, e.text);
+    } else if (vm === 'Escapes') {
+      body = formatEscapesJs(entryBytes(e));
+    } else if (vm === 'Binary') {
+      body = `<span style="color:var(--rx)">${entryBytes(e).map(b => b.toString(2).padStart(8,'0')).join(' ')}</span>`;
+    } else if (vm === 'Decimal') {
+      body = `<span style="color:var(--rx)">${entryBytes(e).map(b => String(b).padStart(3,'0')).join(' ')}</span>`;
+    } else {
+      body = renderAnsi(e.text);
+    }
+    const hl = e.highlight ? ` hl-${e.highlight}` : '';
+    const sel = selectedSeq === e.seq ? ' selected' : '';
+    return `<div class="log-row${hl}${sel}" onclick="inspectEntry(${e.seq})">${tsHtml}<span class="log-dir dir-${e.dir}">${e.dir.toUpperCase()}</span><span class="log-body">${tagHtml}${body}</span></div>`;
+  });
+  term.innerHTML = rowsHtml.join('');
+  if (appState.auto_scroll) term.scrollTop = term.scrollHeight;
+}
+
+async function inspectEntry(seq) {
+  const e = allEntries.find(x => x.seq === seq);
+  if (!e) return;
+  selectedSeq = seq;
+  renderTerminal(false);
+  const res = await postJson('/api/inspect', { hex: e.hex || '', text: e.text || '' });
+  const bar = document.getElementById('inspectorBar');
+  bar.className = 'inspector-bar open';
+  const ints = [];
+  if (res.u16_le !== null && res.u16_le !== undefined) ints.push(`u16LE:<b>${res.u16_le}</b> u16BE:<b>${res.u16_be}</b>`);
+  if (res.u32_le !== null && res.u32_le !== undefined) ints.push(`u32LE:<b>${res.u32_le}</b>`);
+  document.getElementById('insChips').innerHTML = `
+    <span class="ins-chip">LEN <b>${res.byte_len}B</b></span>
+    <span class="ins-chip">XOR8 <b>0x${res.xor8_hex}</b></span>
+    <span class="ins-chip">SUM8 <b>0x${res.sum8_hex}</b></span>
+    <span class="ins-chip">CRC8 <b>0x${res.crc8_hex}</b></span>
+    <span class="ins-chip">MODBUS16 <b>0x${res.crc16_modbus_hex}</b></span>
+    <span class="ins-chip">XMOD16 <b>0x${res.crc16_xmodem_hex}</b></span>
+    <span class="ins-chip">CRC32 <b>0x${res.crc32_hex}</b></span>
+    ${ints.length ? `<span class="ins-chip">${ints.join(' ')}</span>` : ''}
+  `;
+}
+
+function closeInspector() {
+  selectedSeq = null;
+  document.getElementById('inspectorBar').className = 'inspector-bar';
+  renderTerminal(false);
+}
+
+function renderLegend(plotter) {
+  const wrap = document.getElementById('plotLegend');
+  if (!plotter || !plotter.series || plotter.series.length === 0) return;
+  wrap.innerHTML = '';
+  plotter.series.forEach((s, idx) => {
+    const color = PALETTE[idx % PALETTE.length];
+    const pill = document.createElement('span');
+    pill.className = 'ch-pill' + (s.visible ? '' : ' off');
+    pill.innerHTML = `<span class="ch-dot" style="background:${color}"></span>${escHtml(s.name)}: <strong>${s.last_val.toFixed(2)}</strong> <span style="color:var(--dim)">(${s.min_val.toFixed(1)}..${s.max_val.toFixed(1)})</span>`;
+    pill.onclick = () => postJson('/api/plotter/toggle', { index: idx }).then(() => pollNow(false));
+    wrap.appendChild(pill);
+  });
+}
+
+function drawScope() {
+  const canvas = document.getElementById('scope');
+  if (!canvas || !plotVisible) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.floor(rect.width * dpr) || canvas.height !== Math.floor(rect.height * dpr)) {
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const w = rect.width, h = rect.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.10)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(0, (h/4)*i); ctx.lineTo(w, (h/4)*i); ctx.stroke(); }
+  for (let i = 1; i < 8; i++) { ctx.beginPath(); ctx.moveTo((w/8)*i, 0); ctx.lineTo((w/8)*i, h); ctx.stroke(); }
+
+  if (!appState || !appState.plotter || !appState.plotter.series.length) return;
+  const series = appState.plotter.series.filter(s => s.visible && s.values.length > 0);
+  if (!series.length) return;
+
+  let lo = Infinity, hi = -Infinity, maxN = 1;
+  for (const s of series) {
+    if (s.min_val < lo) lo = s.min_val;
+    if (s.max_val > hi) hi = s.max_val;
+    if (s.values.length > maxN) maxN = s.values.length;
+  }
+  if (hi - lo < 1e-4) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.1;
+  lo -= pad; hi += pad;
+  const span = hi - lo;
+
+  ctx.fillStyle = isLight ? '#64748b' : '#7f8ea3';
+  ctx.font = '11px monospace';
+  if (plotNormalized && series.length > 1) {
+    ctx.fillText('100%', 6, 13); ctx.fillText(' 50%', 6, h/2 - 3); ctx.fillText('  0%', 6, h - 5);
+  } else {
+    ctx.fillText(hi.toFixed(2), 6, 13); ctx.fillText(((hi+lo)/2).toFixed(2), 6, h/2 - 3); ctx.fillText(lo.toFixed(2), 6, h - 5);
+  }
+
+  const leftPad = 56, rightPad = 10, plotW = Math.max(10, w - leftPad - rightPad);
+  appState.plotter.series.forEach((s, idx) => {
+    if (!s.visible || s.values.length < 2) return;
+    const color = PALETTE[idx % PALETTE.length];
+    let sLo = lo, sSpan = span;
+    if (plotNormalized && series.length > 1) {
+      let cLo = s.min_val, cHi = s.max_val;
+      if (cHi - cLo < 1e-4) { cLo -= 1; cHi += 1; }
+      const cPad = (cHi - cLo) * 0.12;
+      sLo = cLo - cPad; sSpan = (cHi + cPad) - sLo;
+    }
+    ctx.save();
+    ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.lineJoin = 'round';
+    ctx.shadowColor = color; ctx.shadowBlur = isLight ? 0 : 6;
+    ctx.beginPath();
+    for (let i = 0; i < s.values.length; i++) {
+      const x = leftPad + (i / Math.max(1, maxN - 1)) * plotW;
+      const y = h - 10 - ((s.values[i] - sLo) / sSpan) * (h - 20);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  if (hoverX !== null && hoverX >= leftPad && hoverX <= w - rightPad) {
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.3)' : 'rgba(255,255,255,0.28)';
+    ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(hoverX, 0); ctx.lineTo(hoverX, h); ctx.stroke(); ctx.setLineDash([]);
+    const idx = Math.round(((hoverX - leftPad) / plotW) * Math.max(0, maxN - 1));
+    const parts = [];
+    appState.plotter.series.forEach(s => { if (s.visible && idx < s.values.length) parts.push(`${s.name}=${s.values[idx].toFixed(2)}`); });
+    document.getElementById('scopeReadout').textContent = parts.join(' · ') || 'scope';
+  }
+}
+
+document.getElementById('scope').addEventListener('mousemove', e => { hoverX = e.clientX - e.target.getBoundingClientRect().left; drawScope(); });
+document.getElementById('scope').addEventListener('mouseleave', () => { hoverX = null; document.getElementById('scopeReadout').textContent = '60fps canvas'; drawScope(); });
+
+async function pollNow(fullReset) {
+  try {
+    const q = fullReset ? '?since=0' : `?since=${lastSeq}`;
+    const res = await fetch('/api/state' + q);
+    const st = await res.json();
+    const tabChanged = st.active_tab !== lastTab;
+    lastTab = st.active_tab;
+    const prevView = appState ? `${appState.view_mode}|${appState.timestamps}` : '';
+    appState = st;
+    syncControls(st);
+    if (fullReset || tabChanged || st.total_entries < allEntries.length) {
+      allEntries = st.entries.slice(-500);
+      lastSeq = allEntries.length ? allEntries[allEntries.length - 1].seq : 0;
+      renderTerminal(true);
+    } else if (st.entries.length > 0) {
+      for (const e of st.entries) { allEntries.push(e); if (e.seq > lastSeq) lastSeq = e.seq; }
+      if (allEntries.length > 600) allEntries = allEntries.slice(-500);
+      renderTerminal(false);
+    } else if (prevView !== `${st.view_mode}|${st.timestamps}`) {
+      renderTerminal(true);
+    }
+    drawScope();
+  } catch (_) {}
+}
+
+function onPortSelect() {
+  if (!appState) return;
+  const val = document.getElementById('selPort').value;
+  const found = appState.ports.find(p => p.path === val);
+  if (found) {
+    const bits = [found.product, found.manufacturer, found.vid_pid ? `[${found.vid_pid}]` : '', found.by_id ? `id:${found.by_id.split('/').pop()}` : ''].filter(Boolean);
+    document.getElementById('portMeta').textContent = bits.join(' · ') || found.kind;
+  }
+}
+
+async function selectTab(index) { await postJson('/api/tabs', { action: 'select', index }); await pollNow(true); }
+async function closeTab(index) { await postJson('/api/tabs', { action: 'close', index }); await pollNow(true); }
+async function addTab() { await postJson('/api/tabs', { action: 'add', port: 'sim://uboot-xmodem' }); await pollNow(true); }
+
+async function applySelectedProfile() {
+  const idx = parseInt(document.getElementById('selProfile').value, 10) || 0;
+  await postJson('/api/profile', { index: idx });
+  document.getElementById('customPort').value = '';
+  await pollNow(true);
+}
+
+async function toggleConnect() {
+  if (!appState) return;
+  const active = appState.status === 'Connected' || appState.status === 'Reconnecting';
+  if (active) {
+    await postJson('/api/disconnect', {});
+  } else {
+    const customP = document.getElementById('customPort').value.trim();
+    const customB = parseInt(document.getElementById('customBaud').value, 10);
+    const baud = (!isNaN(customB) && customB > 0) ? customB : parseInt(document.getElementById('selBaud').value, 10);
+    await postJson('/api/connect', {
+      port: customP || document.getElementById('selPort').value,
+      baud_rate: baud,
+      data_bits: document.getElementById('selData').value,
+      parity: document.getElementById('selParity').value,
+      stop_bits: document.getElementById('selStop').value,
+      flow_control: document.getElementById('selFlow').value
+    });
+  }
+  await pollNow(true);
+}
+
+async function refreshPorts() { await postJson('/api/ports/refresh', {}); document.getElementById('selPort').innerHTML = ''; await pollNow(false); }
+
+async function cycleTxMode() {
+  const order = ['Text', 'Hex', 'Mixed'];
+  const cur = appState ? appState.tx_input_mode : 'Text';
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  await postJson('/api/settings', { tx_input_mode: next });
+  await pollNow(false);
+}
+
+async function setChecksum(tx_checksum) { await postJson('/api/settings', { tx_checksum }); await pollNow(false); }
+
+async function sendTx() {
+  const inp = document.getElementById('txInput');
+  const val = inp.value;
+  if (val && txHistory[txHistory.length - 1] !== val) txHistory.push(val);
+  histPos = -1;
+  await postJson('/api/send', {
+    payload: val,
+    tx_mode: appState ? appState.tx_input_mode : 'Text',
+    line_ending: document.getElementById('selLineEnd').value,
+    checksum: document.getElementById('selChecksum').value
+  });
+  inp.value = '';
+  await pollNow(false);
+}
+
+function onTxKey(e) {
+  if (e.key === 'Enter') { e.preventDefault(); sendTx(); }
+  else if (e.key === 'ArrowUp' && txHistory.length) {
+    e.preventDefault(); histPos = histPos < 0 ? txHistory.length - 1 : Math.max(0, histPos - 1); e.target.value = txHistory[histPos];
+  } else if (e.key === 'ArrowDown' && histPos >= 0) {
+    e.preventDefault(); histPos++; if (histPos >= txHistory.length) { histPos = -1; e.target.value = ''; } else e.target.value = txHistory[histPos];
+  }
+}
+
+async function fireMacro(index) { await postJson('/api/macro', { index }); await pollNow(false); }
+async function pinAction(action) { await postJson('/api/pins', { action }); await pollNow(false); }
+async function clearTarget(target) { await postJson('/api/clear', { target }); if (target === 'log') { allEntries = []; lastSeq = 0; } await pollNow(true); }
+async function setView(view_mode) { await postJson('/api/settings', { view_mode }); await pollNow(true); }
+async function setLineEnd(line_ending) { await postJson('/api/settings', { line_ending }); await pollNow(false); }
+async function setFrameMode(frame_mode) { await postJson('/api/settings', { frame_mode }); await pollNow(false); }
+async function toggleTheme() { const next = (appState && appState.theme === 'Dark') ? 'Light' : 'Dark'; await postJson('/api/settings', { theme: next }); await pollNow(false); }
+async function toggleSetting(key) { if (!appState) return; const body = {}; body[key] = !appState[key]; await postJson('/api/settings', body); await pollNow(key === 'timestamps'); }
+async function toggleRegex() { if (!appState) return; await postJson('/api/settings', { filter_regex: !appState.filter_regex }); await pollNow(true); }
+function onFilterInput() { clearTimeout(filterDebounce); filterDebounce = setTimeout(async () => { await postJson('/api/settings', { filter_query: document.getElementById('filterInput').value }); await pollNow(true); }, 120); }
+async function togglePlotPause() { if (!appState) return; await postJson('/api/plotter/toggle', { paused: !appState.plotter.paused }); await pollNow(false); }
+function toggleNorm() { plotNormalized = !plotNormalized; const b = document.getElementById('btnNorm'); b.textContent = plotNormalized ? 'Norm' : 'Raw'; b.className = plotNormalized ? 'active' : ''; drawScope(); }
+function togglePlotPanel() { plotVisible = !plotVisible; document.getElementById('mainCol').className = 'main-col' + (plotVisible ? '' : ' plot-hidden'); document.getElementById('btnPlotToggle').className = plotVisible ? 'active' : ''; if (plotVisible) drawScope(); }
+
+async function toggleTrigger(index) { await postJson('/api/triggers', { action: 'toggle', index }); await pollNow(false); }
+async function addTrigger() {
+  const pattern = document.getElementById('trPat').value.trim();
+  if (!pattern) return;
+  await postJson('/api/triggers', {
+    action: 'add',
+    name: document.getElementById('trName').value.trim() || pattern,
+    pattern,
+    is_regex: true,
+    reply: document.getElementById('trReply').value,
+    highlight: document.getElementById('trHl').value
+  });
+  document.getElementById('trName').value = '';
+  document.getElementById('trPat').value = '';
+  document.getElementById('trReply').value = '';
+  await pollNow(false);
+}
+
+function loadLuaPreset() {
+  if (!appState || !appState.script_presets) return;
+  const idx = parseInt(document.getElementById('selLuaPreset').value, 10) || 0;
+  if (appState.script_presets[idx]) document.getElementById('luaCode').value = appState.script_presets[idx].code;
+}
+
+async function runLuaScript() {
+  const out = document.getElementById('luaOut');
+  out.className = 'script-out';
+  out.textContent = 'Running Lua 5.1 script...';
+  const res = await postJson('/api/script', { code: document.getElementById('luaCode').value });
+  out.className = 'script-out' + (res.ok ? '' : ' err');
+  const lines = (res.logs || []).slice();
+  if (res.error) lines.push('ERROR: ' + res.error);
+  out.textContent = lines.join('\n') || (res.ok ? 'OK (no output)' : 'Failed');
+  await pollNow(false);
+}
+
+async function runXmodem() {
+  const out = document.getElementById('xmOut');
+  out.className = 'script-out';
+  out.textContent = 'Negotiating XMODEM-CRC handshake...';
+  const res = await postJson('/api/xmodem', {
+    payload: document.getElementById('xmPayload').value,
+    is_hex: document.getElementById('xmHex').checked,
+    use_1k: document.getElementById('xmMode').value === '1024'
+  });
+  out.className = 'script-out' + (res.ok ? '' : ' err');
+  out.textContent = `${res.message}\nBlocks: ${res.blocks_sent} | Bytes: ${res.bytes_sent} | Retries: ${res.retries}`;
+  await pollNow(false);
+}
+
+function toggleAutoSend() {
+  const btn = document.getElementById('btnAutoSend');
+  if (autoSendTimer) { clearInterval(autoSendTimer); autoSendTimer = null; btn.textContent = 'Start'; btn.className = ''; }
+  else {
+    const ms = Math.max(100, parseInt(document.getElementById('autoMs').value, 10) || 1000);
+    autoSendTimer = setInterval(() => {
+      postJson('/api/send', { payload: document.getElementById('txInput').value || 'status', tx_mode: appState ? appState.tx_input_mode : 'Text', line_ending: document.getElementById('selLineEnd').value, checksum: document.getElementById('selChecksum').value });
+    }, ms);
+    btn.textContent = 'Stop'; btn.className = 'danger';
+  }
+}
+
+async function uploadReplay(ev) {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const text = await file.text();
+  await postJson('/api/replay', { jsonl: text });
+  ev.target.value = '';
+  await pollNow(true);
+}
+
+function copyLog() { navigator.clipboard?.writeText(allEntries.map(e => `[${fmtTs(e.ts_ms)}] [${e.dir}] ${e.text}`).join('\n')); }
+function downloadExport(fmt) { window.location.href = '/api/export?format=' + encodeURIComponent(fmt); }
+
+const initParams = new URLSearchParams(window.location.search);
+if (initParams.get('side')) switchSide(initParams.get('side'));
+pollNow(true).then(() => {
+  if (initParams.get('inspect') === 'last' && allEntries.length) {
+    inspectEntry(allEntries[allEntries.length - 1].seq);
+  }
+  if (initParams.get('preset')) {
+    const idx = parseInt(initParams.get('preset'), 10);
+    if (!isNaN(idx) && appState && appState.script_presets && appState.script_presets[idx]) {
+      document.getElementById('selLuaPreset').value = String(idx);
+      document.getElementById('luaCode').value = appState.script_presets[idx].code;
+    }
+  }
+});
+setInterval(() => pollNow(false), 120);
+window.addEventListener('resize', drawScope);
+</script>
+</body>
+</html>
+"##
+}

@@ -1,0 +1,330 @@
+namespace bloodline
+
+pub const VERSION: str = "0.2.0"
+
+/// Launch mode selected via CLI flags.
+@derive(Copy, Eq, Show)
+pub enum RunMode {
+    Tui
+    Web
+    Headless
+    Script
+    Xmodem
+    ListPorts
+    Help
+    Version
+}
+
+/// Parsed command-line options (100% compatible with `rustcom` flags + BloodLine Pro extensions).
+@derive(Eq, Show)
+pub struct CliOptions {
+    pub mode: RunMode = .Tui
+    pub web_port: u16 = 8880
+    pub config_path: str = ""
+    pub device: Option<str> = .None
+    pub baud_rate: Option<u32> = .None
+    pub data_bits: Option<DataBits> = .None
+    pub parity: Option<Parity> = .None
+    pub stop_bits: Option<StopBits> = .None
+    pub flow_control: Option<FlowControl> = .None
+    pub line_ending: Option<LineEnding> = .None
+    pub view_mode: Option<ViewMode> = .None
+    pub frame_mode: Option<FrameMode> = .None
+    pub theme: Option<ThemeKind> = .None
+    pub timestamps: Option<bool> = .None
+    pub auto_reconnect: Option<bool> = .None
+    pub filter_query: Option<str> = .None
+    pub log_path: Option<str> = .None
+    pub script_path: Option<str> = .None
+    pub eval_lua: Option<str> = .None
+    pub xmodem_path: Option<str> = .None
+    pub xmodem_1k: bool = false
+    pub max_lines: Option<u64> = .None
+    pub auto_connect: bool = false
+}
+
+@derive(Eq, Show)
+pub struct CliError {
+    pub message: str
+}
+
+pub fn cli_help_text() -> str {
+    """
+    bloodline ${VERSION} — Native Serial Terminal & Hardware Workbench in Blood
+
+    USAGE:
+      bloodline [OPTIONS]
+
+    MODES:
+      --tui                               Full-screen native Blood TUI with Braille plotter (default)
+      --web                               Graphical Web Workbench (multi-tab, oscilloscope, Lua, XMODEM)
+      --port <PORT>                       HTTP port for --web [default: 8880]
+      --headless                          Scriptable CLI serial stream to stdout
+      --script <FILE.lua>                 Run a sandboxed Lua 5.1 expect/send/xmodem automation script
+      --eval <LUA>                        Run inline Lua 5.1 serial automation code
+      --xmodem <FILE> [--xmodem-1k]       Send binary file via XMODEM-CRC (128B) or XMODEM-1K (1024B)
+      --list                              List USB/UART ports (with by-id topology) & virtual simulators
+      --sim [esp32|uboot|loopback|cobs]   Quick-connect to a built-in virtual hardware device
+
+    SERIAL OPTIONS (compatible with rustcom):
+      -d, --device <DEVICE>        Serial path (/dev/ttyACM0, /dev/serial/by-id/..., tcp://host:port, sim://...)
+      -b, --baudrate <BAUD>        Baud rate (standard or custom via Linux termios2) [default: 115200]
+      -t, --data-bits <5|6|7|8>    Data bits [default: 8]
+      -p, --parity <none|odd|even> Parity [default: none]
+      -s, --stop-bits <1|2>        Stop bits [default: 1]
+      -f, --flow-control <MODE>    Flow control: none, software, hardware [default: none]
+
+    WORKBENCH OPTIONS:
+      --connect                    Connect immediately on startup
+      --hex / --hexdump            Start in Hex or 16-byte Hex+ASCII dump view
+      --escapes / --binary / --dec Start in Control-Escapes, Binary, or Decimal radix view
+      --line-end <none|lf|cr|crlf> TX line ending [default: lf]
+      --frame <line|raw|cobs|slip|sync> Wire framing protocol [default: line]
+      --filter <REGEX>             Initial regex / substring log filter
+      --theme <dark|light>         UI theme [default: dark]
+      --timestamps / --no-timestamps
+      --auto-reconnect / --no-auto-reconnect
+      --log <PATH>                 Save capture log on exit (headless mode: .log/.csv/.jsonl)
+      --max-lines <N>              Stop headless mode after N received frames
+      --config <PATH>              TOML config file path
+      -V, --version                Print version
+      -h, --help                   Print this help
+
+    EXAMPLES:
+      bloodline --sim
+      bloodline --web --sim --port 8880
+      bloodline -d /dev/ttyACM0 -b 115200
+      bloodline -d tcp://127.0.0.1:4000
+      bloodline --sim uboot --eval 'send("\\r"); expect("U-Boot>",1500); send_line("loadx"); print(xmodem_send("HELLO",false))'
+    """
+}
+
+priv fn need_arg(args: [str], idx: u64, flag: str) -> str fails { CliError } {
+    if idx + 1 >= args.len() {
+        fail CliError { message: "missing value for ${flag}" }
+    }
+    args[idx + 1].clone()
+}
+
+/// Parses CLI arguments (starting at index 0, as returned by `std.os.args()`).
+pub fn parse_cli_args(args: [str]) -> CliOptions fails { CliError } {
+    let opts = CliOptions {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            opts.mode = .Help
+            return opts
+        } else if a == "-V" || a == "--version" {
+            opts.mode = .Version
+            return opts
+        } else if a == "--tui" {
+            opts.mode = .Tui
+            i += 1
+        } else if a == "--web" {
+            opts.mode = .Web
+            i += 1
+        } else if a == "--headless" {
+            opts.mode = .Headless
+            i += 1
+        } else if a == "--list" || a == "-l" {
+            opts.mode = .ListPorts
+            i += 1
+        } else if a == "--connect" {
+            opts.auto_connect = true
+            i += 1
+        } else if a == "--hex" {
+            opts.view_mode = .Some(.Hex)
+            i += 1
+        } else if a == "--hexdump" {
+            opts.view_mode = .Some(.HexDump)
+            i += 1
+        } else if a == "--escapes" {
+            opts.view_mode = .Some(.Escapes)
+            i += 1
+        } else if a == "--binary" {
+            opts.view_mode = .Some(.Binary)
+            i += 1
+        } else if a == "--dec" || a == "--decimal" {
+            opts.view_mode = .Some(.Decimal)
+            i += 1
+        } else if a == "--xmodem-1k" {
+            opts.xmodem_1k = true
+            i += 1
+        } else if a == "--script" {
+            let v = need_arg(args, i, a)?
+            opts.mode = .Script
+            opts.script_path = .Some(move v)
+            opts.auto_connect = true
+            i += 2
+        } else if a == "--eval" {
+            let v = need_arg(args, i, a)?
+            opts.mode = .Script
+            opts.eval_lua = .Some(move v)
+            opts.auto_connect = true
+            i += 2
+        } else if a == "--xmodem" {
+            let v = need_arg(args, i, a)?
+            opts.mode = .Xmodem
+            opts.xmodem_path = .Some(move v)
+            opts.auto_connect = true
+            i += 2
+        } else if a == "--timestamps" {
+            opts.timestamps = .Some(true)
+            i += 1
+        } else if a == "--no-timestamps" {
+            opts.timestamps = .Some(false)
+            i += 1
+        } else if a == "--auto-reconnect" {
+            opts.auto_reconnect = .Some(true)
+            i += 1
+        } else if a == "--no-auto-reconnect" {
+            opts.auto_reconnect = .Some(false)
+            i += 1
+        } else if a == "--sim" {
+            opts.auto_connect = true
+            // Optional simulator kind next if it does not look like a flag
+            if i + 1 < args.len() && !args[i + 1].starts_with("-") {
+                let kind = std.text.ascii_lower_str(args[i + 1])
+                match kind {
+                    "esp32" | "telemetry" => {
+                        opts.device = .Some("sim://esp32-telemetry")
+                        i += 2
+                    }
+                    "loopback" | "echo" => {
+                        opts.device = .Some("sim://loopback")
+                        i += 2
+                    }
+                    "cobs" | "imu" => {
+                        opts.device = .Some("sim://cobs-sensor")
+                        if opts.frame_mode is .None {
+                            opts.frame_mode = .Some(.Cobs)
+                        }
+                        i += 2
+                    }
+                    "uboot" | "xmodem" => {
+                        opts.device = .Some("sim://uboot-xmodem")
+                        i += 2
+                    }
+                    _ => fail CliError { message: "unknown --sim device '${args[i + 1]}' (expected esp32, uboot, loopback, or cobs)" }
+                }
+            } else {
+                opts.device = .Some("sim://esp32-telemetry")
+                i += 1
+            }
+        } else if a == "-d" || a == "--device" {
+            let v = need_arg(args, i, a)?
+            opts.device = .Some(move v)
+            opts.auto_connect = true
+            i += 2
+        } else if a == "-b" || a == "--baudrate" || a == "--baud" {
+            let v = need_arg(args, i, a)?
+            let parsed = try { std.num.parse_u64(v)? } catch {
+                _ => fail CliError { message: "invalid baud rate '${v}'" }
+            }
+            if parsed > 12_000_000 {
+                fail CliError { message: "baud rate '${v}' out of range (0..12000000)" }
+            }
+            opts.baud_rate = .Some(parsed.to_u32())
+            i += 2
+        } else if a == "-t" || a == "--data-bits" {
+            let v = need_arg(args, i, a)?
+            let db = try { DataBits.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid data bits '${v}' (expected 5, 6, 7, 8)" }
+            }
+            opts.data_bits = .Some(db)
+            i += 2
+        } else if a == "-p" || a == "--parity" {
+            let v = need_arg(args, i, a)?
+            let p = try { Parity.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid parity '${v}' (expected none, odd, even)" }
+            }
+            opts.parity = .Some(p)
+            i += 2
+        } else if a == "-s" || a == "--stop-bits" {
+            let v = need_arg(args, i, a)?
+            let sb = try { StopBits.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid stop bits '${v}' (expected 1, 2)" }
+            }
+            opts.stop_bits = .Some(sb)
+            i += 2
+        } else if a == "-f" || a == "--flow-control" {
+            let v = need_arg(args, i, a)?
+            let fc = try { FlowControl.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid flow control '${v}' (expected none, software, hardware)" }
+            }
+            opts.flow_control = .Some(fc)
+            i += 2
+        } else if a == "--line-end" {
+            let v = need_arg(args, i, a)?
+            let le = try { LineEnding.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid line ending '${v}' (expected none, lf, cr, crlf)" }
+            }
+            opts.line_ending = .Some(le)
+            i += 2
+        } else if a == "--frame" {
+            let v = need_arg(args, i, a)?
+            let fm = try { FrameMode.parse(v)? } catch {
+                std.Malformed { .. } => fail CliError { message: "invalid frame mode '${v}' (expected line, raw, cobs, slip)" }
+            }
+            opts.frame_mode = .Some(fm)
+            i += 2
+        } else if a == "--theme" {
+            let v = need_arg(args, i, a)?
+            match std.text.ascii_lower_str(v) {
+                "dark" => opts.theme = .Some(.Dark)
+                "light" => opts.theme = .Some(.Light)
+                _ => fail CliError { message: "invalid theme '${v}' (expected dark or light)" }
+            }
+            i += 2
+        } else if a == "--port" {
+            let v = need_arg(args, i, a)?
+            let parsed = try { std.num.parse_u64(v)? } catch {
+                _ => fail CliError { message: "invalid port '${v}'" }
+            }
+            if parsed == 0 || parsed > 65_535 {
+                fail CliError { message: "port '${v}' out of range (1..65535)" }
+            }
+            opts.web_port = parsed.to_u16()
+            i += 2
+        } else if a == "--filter" {
+            let v = need_arg(args, i, a)?
+            opts.filter_query = .Some(move v)
+            i += 2
+        } else if a == "--log" {
+            let v = need_arg(args, i, a)?
+            opts.log_path = .Some(move v)
+            i += 2
+        } else if a == "--max-lines" {
+            let v = need_arg(args, i, a)?
+            let parsed = try { std.num.parse_u64(v)? } catch {
+                _ => fail CliError { message: "invalid --max-lines '${v}'" }
+            }
+            opts.max_lines = .Some(parsed)
+            i += 2
+        } else if a == "--config" {
+            let v = need_arg(args, i, a)?
+            opts.config_path = move v
+            i += 2
+        } else {
+            fail CliError { message: "unknown argument '${a}' (run 'bloodline --help')" }
+        }
+    }
+    opts
+}
+
+/// Applies parsed CLI overrides on top of a loaded TOML `AppConfig`.
+pub fn apply_cli_overrides(mut cfg: AppConfig, opts: CliOptions) {
+    if opts.device is .Some(d) { cfg.serial.port = d.clone() }
+    if opts.baud_rate is .Some(b) { cfg.serial.baud_rate = b }
+    if opts.data_bits is .Some(d) { cfg.serial.data_bits = d }
+    if opts.parity is .Some(p) { cfg.serial.parity = p }
+    if opts.stop_bits is .Some(s) { cfg.serial.stop_bits = s }
+    if opts.flow_control is .Some(f) { cfg.serial.flow_control = f }
+    if opts.line_ending is .Some(le) { cfg.line_ending = le }
+    if opts.view_mode is .Some(vm) { cfg.view_mode = vm }
+    if opts.frame_mode is .Some(fm) { cfg.frame_mode = fm }
+    if opts.theme is .Some(th) { cfg.theme = th }
+    if opts.timestamps is .Some(ts) { cfg.timestamps = ts }
+    if opts.auto_reconnect is .Some(ar) { cfg.auto_reconnect = ar }
+}

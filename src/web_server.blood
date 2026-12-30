@@ -1,0 +1,658 @@
+namespace bloodline
+
+// Route IDs for Blood's `http.RouterBuilder`.
+const RT_INDEX: u32 = 1
+const RT_STATE: u32 = 2
+const RT_CONNECT: u32 = 3
+const RT_DISCONNECT: u32 = 4
+const RT_REFRESH_PORTS: u32 = 5
+const RT_SEND: u32 = 6
+const RT_MACRO: u32 = 7
+const RT_SETTINGS: u32 = 8
+const RT_PINS: u32 = 9
+const RT_CLEAR: u32 = 10
+const RT_PLOTTER_TOGGLE: u32 = 11
+const RT_EXPORT: u32 = 12
+const RT_TABS: u32 = 13
+const RT_TRIGGERS: u32 = 14
+const RT_SCRIPT: u32 = 15
+const RT_XMODEM: u32 = 16
+const RT_INSPECT: u32 = 17
+const RT_PROFILE: u32 = 18
+const RT_REPLAY: u32 = 19
+
+@derive(std.Json)
+priv struct SendReq {
+    payload: str = ""
+    is_hex: bool = false
+    tx_mode: Option<TxInputMode> = .None
+    line_ending: LineEnding = .Lf
+    checksum: Option<TxChecksum> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct MacroReq {
+    index: u64 = 0
+}
+
+@derive(std.Json)
+priv struct PinReq {
+    action: str = ""
+}
+
+@derive(std.Json)
+priv struct ClearReq {
+    target: str = "log"
+}
+
+@derive(Copy, std.Json)
+priv struct PlotToggleReq {
+    index: Option<u64> = .None
+    paused: Option<bool> = .None
+}
+
+@derive(std.Json)
+priv struct TabReq {
+    action: str = "select"
+    index: u64 = 0
+    port: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct TriggerReq {
+    action: str = "toggle"
+    index: u64 = 0
+    name: str = ""
+    pattern: str = ""
+    is_regex: bool = true
+    reply: str = ""
+    reply_is_hex: bool = false
+    highlight: str = "info"
+}
+
+@derive(std.Json)
+priv struct ScriptReq {
+    code: str = ""
+}
+
+@derive(std.Json)
+priv struct XmodemReq {
+    payload: str = ""
+    is_hex: bool = false
+    use_1k: bool = false
+}
+
+@derive(std.Json)
+priv struct InspectReq {
+    hex: str = ""
+    text: str = ""
+}
+
+@derive(Copy, std.Json)
+priv struct ProfileReq {
+    index: u64 = 0
+}
+
+@derive(std.Json)
+priv struct ReplayReq {
+    jsonl: str = ""
+}
+
+@derive(std.Json)
+priv struct SettingsPatch {
+    view_mode: Option<ViewMode> = .None
+    line_ending: Option<LineEnding> = .None
+    frame_mode: Option<FrameMode> = .None
+    theme: Option<ThemeKind> = .None
+    timestamps: Option<bool> = .None
+    auto_scroll: Option<bool> = .None
+    auto_reconnect: Option<bool> = .None
+    paused: Option<bool> = .None
+    tx_hex_mode: Option<bool> = .None
+    tx_input_mode: Option<TxInputMode> = .None
+    tx_checksum: Option<TxChecksum> = .None
+    filter_query: Option<str> = .None
+    filter_regex: Option<bool> = .None
+    sync_header_hex: Option<str> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct ApiOk {
+    ok: bool = true
+}
+
+@derive(Copy, std.Json)
+priv struct ReplayRes {
+    ok: bool = true
+    replayed: u64 = 0
+}
+
+priv fn parse_query_param(query: [u8], key: str) -> str {
+    let qs = std.bytes.to_str(query) ?? ""
+    if qs.is_empty() {
+        return ""
+    }
+    let prefix = "${key}="
+    let parts = qs.split("&")
+    for p in parts {
+        if p.starts_with(prefix) {
+            return p[prefix.len()..].clone()
+        }
+    }
+    ""
+}
+
+priv fn decode_req_body<T: std.Json>(req: http.Request) -> Result<T, str> {
+    let raw = req.body_bytes()
+    let txt = try { std.text.from_utf8_slice(raw)? } catch {
+        std.Malformed { .. } => return .Err("request body is not valid UTF-8")
+    }
+    let parsed = try { std.json.decode<T>(txt)? } catch {
+        std.json.Bad { .. } => return .Err("malformed JSON body")
+    }
+    .Ok(move parsed)
+}
+
+/// Service holding the shared multi-tab `Workspace` behind a `Mutex` for `BloodLineWebApp`.
+pub service WebSessionStore {
+    fn snapshot_and_poll(since_seq: u64) -> SessionSnapshot
+    fn connect_with(cfg: SerialConfig) -> bool
+    fn disconnect() -> ()
+    fn disconnect_all() -> ()
+    fn refresh_ports() -> ()
+    fn send_req(req: SendReq) -> bool
+    fn fire_macro(index: u64) -> bool
+    fn patch_settings(patch: SettingsPatch) -> ()
+    fn pin_action(action: str) -> ()
+    fn clear_target(target: str) -> ()
+    fn toggle_plotter(req: PlotToggleReq) -> ()
+    fn tab_action(req: TabReq) -> ()
+    fn trigger_action(req: TriggerReq) -> ()
+    fn run_lua(code: str) -> ScriptResult
+    fn run_xmodem(req: XmodemReq) -> XmodemReport
+    fn apply_profile(index: u64) -> ()
+    fn replay_jsonl(jsonl: str) -> u64
+    fn export_log(fmt: str) -> str
+}
+
+priv fn init_web_workspace(init_cfg: AppConfig, auto_connect: bool) -> Shared<Mutex<Workspace>> needs { SerialBus, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000
+    let ws = Workspace.new(init_cfg, now_ms)
+    ws.tabs[0].refresh_ports()
+    if auto_connect {
+        let _ = ws.tabs[0].connect()
+    }
+    Shared.new_mutex<Workspace>(move ws)
+}
+
+/// Live in-memory multi-tab workspace layer backing the Web Workbench HTTP API over any `SerialBus` layer!
+pub layer WebSessionStore.Live(init_cfg: AppConfig, auto_connect: bool): WebSessionStore needs { SerialBus, std.sys.Clock } {
+    let store: Shared<Mutex<Workspace>> = init_web_workspace(init_cfg, auto_connect)
+
+    fn snapshot_and_poll(since_seq: u64) -> SessionSnapshot {
+        Shared.with_mutex(store, { mut ws =>
+            let _ = ws.poll_all()
+            ws.snapshot(since_seq)
+        })
+    }
+
+    fn connect_with(cfg: SerialConfig) -> bool {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].cfg.serial = cfg.clone()
+            ws.tabs[i].connect()
+        })
+    }
+
+    fn disconnect() -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].disconnect()
+        })
+    }
+
+    fn disconnect_all() -> () {
+        Shared.with_mutex(store, { mut ws => ws.disconnect_all() })
+    }
+
+    fn refresh_ports() -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].refresh_ports()
+        })
+    }
+
+    fn send_req(req: SendReq) -> bool {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            let mode: TxInputMode = match req.tx_mode {
+                .Some(m) => m
+                .None => if req.is_hex { .Hex } else { ws.tabs[i].tx_input_mode }
+            }
+            let csum = req.checksum ?? ws.tabs[i].tx_checksum
+            ws.tabs[i].send_with_mode(req.payload, mode, req.line_ending, csum)
+        })
+    }
+
+    fn fire_macro(index: u64) -> bool {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].send_macro(index)
+        })
+    }
+
+    fn patch_settings(patch: SettingsPatch) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            if patch.view_mode is .Some(v) { ws.tabs[i].cfg.view_mode = v }
+            if patch.line_ending is .Some(v) { ws.tabs[i].cfg.line_ending = v }
+            if patch.frame_mode is .Some(v) {
+                ws.tabs[i].cfg.frame_mode = v
+                ws.tabs[i].framer.set_mode(v)
+            }
+            if patch.theme is .Some(v) { ws.tabs[i].cfg.theme = v }
+            if patch.timestamps is .Some(v) { ws.tabs[i].cfg.timestamps = v }
+            if patch.auto_scroll is .Some(v) { ws.tabs[i].cfg.auto_scroll = v }
+            if patch.auto_reconnect is .Some(v) { ws.tabs[i].cfg.auto_reconnect = v }
+            if patch.paused is .Some(v) { ws.tabs[i].paused = v }
+            if patch.tx_hex_mode is .Some(v) {
+                ws.tabs[i].tx_hex_mode = v
+                ws.tabs[i].tx_input_mode = if v { .Hex } else { .Text }
+            }
+            if patch.tx_input_mode is .Some(v) {
+                ws.tabs[i].tx_input_mode = v
+                ws.tabs[i].tx_hex_mode = v is .Hex
+            }
+            if patch.tx_checksum is .Some(v) { ws.tabs[i].tx_checksum = v }
+            if patch.filter_query is .Some(q) { ws.tabs[i].filter.set_query(q) }
+            if patch.filter_regex is .Some(r) { ws.tabs[i].filter.set_regex_enabled(r) }
+            if patch.sync_header_hex is .Some(sh) {
+                if (try parse_hex_input(sh)).ok() is .Some(bytes) && !bytes.is_empty() {
+                    ws.tabs[i].framer.set_sync_header(bytes.view_of())
+                }
+            }
+        })
+    }
+
+    fn pin_action(action: str) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            match std.text.ascii_lower_str(action) {
+                "dtr" => ws.tabs[i].toggle_dtr()
+                "rts" => ws.tabs[i].toggle_rts()
+                "reset" => ws.tabs[i].pulse_reset()
+                "break" => ws.tabs[i].send_break()
+                _ => {}
+            }
+        })
+    }
+
+    fn clear_target(target: str) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            match std.text.ascii_lower_str(target) {
+                "plot" => ws.tabs[i].plotter.clear()
+                "counters" => ws.tabs[i].reset_counters()
+                _ => ws.tabs[i].clear_log()
+            }
+        })
+    }
+
+    fn toggle_plotter(req: PlotToggleReq) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            if req.index is .Some(idx) {
+                ws.tabs[i].plotter.toggle_channel(idx)
+            }
+            if req.paused is .Some(p) {
+                ws.tabs[i].plotter.paused = p
+            }
+        })
+    }
+
+    fn tab_action(req: TabReq) -> () {
+        let now_ms = std.sys.Clock.now() / 1_000_000
+        Shared.with_mutex(store, { mut ws =>
+            match std.text.ascii_lower_str(req.action) {
+                "add" => {
+                    let next_cfg = ws.tabs[ws.active].cfg.clone()
+                    if req.port is .Some(p) && !p.is_empty() {
+                        next_cfg.serial.port = p.clone()
+                    }
+                    let _ = ws.add_tab(next_cfg, now_ms)
+                }
+                "close" => ws.close_tab(req.index)
+                _ => ws.select_tab(req.index)
+            }
+        })
+    }
+
+    fn trigger_action(req: TriggerReq) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            match std.text.ascii_lower_str(req.action) {
+                "add" => {
+                    if !req.pattern.is_empty() {
+                        let name = if req.name.is_empty() { req.pattern.clone() } else { req.name.clone() }
+                        ws.tabs[i].cfg.triggers.push(TriggerRule {
+                            name,
+                            pattern: req.pattern.clone(),
+                            is_regex: req.is_regex,
+                            enabled: true,
+                            reply: req.reply.clone(),
+                            reply_is_hex: req.reply_is_hex,
+                            highlight: req.highlight.clone(),
+                        })
+                    }
+                }
+                "delete" => {
+                    if req.index < ws.tabs[i].cfg.triggers.len() {
+                        let kept: Vec<TriggerRule> = []
+                        for k in 0..ws.tabs[i].cfg.triggers.len() {
+                            if k != req.index {
+                                kept.push(ws.tabs[i].cfg.triggers[k].clone())
+                            }
+                        }
+                        ws.tabs[i].cfg.triggers = kept
+                    }
+                }
+                "reset_counts" => {
+                    for k in 0..ws.tabs[i].cfg.triggers.len() {
+                        ws.tabs[i].cfg.triggers[k].hit_count = 0
+                    }
+                }
+                _ => {
+                    if req.index < ws.tabs[i].cfg.triggers.len() {
+                        ws.tabs[i].cfg.triggers[req.index].enabled = !ws.tabs[i].cfg.triggers[req.index].enabled
+                    }
+                }
+            }
+        })
+    }
+
+    fn run_lua(code: str) -> ScriptResult {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].run_script(code)
+        })
+    }
+
+    fn run_xmodem(req: XmodemReq) -> XmodemReport {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            let bytes: Vec<u8> = if req.is_hex {
+                try { parse_hex_input(req.payload)? } catch {
+                    std.Malformed { at } => {
+                        return XmodemReport {
+                            ok: false,
+                            blocks_sent: 0,
+                            bytes_sent: 0,
+                            retries: 0,
+                            crc32_hex: "00000000",
+                            message: "invalid hex payload at offset ${at}",
+                        }
+                    }
+                }
+            } else {
+                std.bytes.of_str(req.payload)
+            }
+            ws.tabs[i].send_xmodem(bytes.view_of(), req.use_1k)
+        })
+    }
+
+    fn apply_profile(index: u64) -> () {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            if index < ws.tabs[i].cfg.profiles.len() {
+                let prof = ws.tabs[i].cfg.profiles[index].clone()
+                ws.tabs[i].apply_profile(prof)
+            }
+        })
+    }
+
+    fn replay_jsonl(jsonl: str) -> u64 {
+        Shared.with_mutex(store, { mut ws =>
+            let i = ws.active
+            ws.tabs[i].replay_jsonl(jsonl)
+        })
+    }
+
+    fn export_log(fmt: str) -> str {
+        Shared.with_mutex(store, { ws => ws.tabs[ws.active].export_log(fmt) })
+    }
+}
+
+/// Blood `http.App` layer serving the embedded HTML Workbench and full Pro JSON API.
+pub layer BloodLineWebApp: http.App needs { WebSessionStore } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", RT_INDEX)?
+        b.add(.Get, "/api/state", RT_STATE)?
+        b.add(.Post, "/api/connect", RT_CONNECT)?
+        b.add(.Post, "/api/disconnect", RT_DISCONNECT)?
+        b.add(.Post, "/api/ports/refresh", RT_REFRESH_PORTS)?
+        b.add(.Post, "/api/send", RT_SEND)?
+        b.add(.Post, "/api/macro", RT_MACRO)?
+        b.add(.Post, "/api/settings", RT_SETTINGS)?
+        b.add(.Post, "/api/pins", RT_PINS)?
+        b.add(.Post, "/api/clear", RT_CLEAR)?
+        b.add(.Post, "/api/plotter/toggle", RT_PLOTTER_TOGGLE)?
+        b.add(.Get, "/api/export", RT_EXPORT)?
+        b.add(.Post, "/api/tabs", RT_TABS)?
+        b.add(.Post, "/api/triggers", RT_TRIGGERS)?
+        b.add(.Post, "/api/script", RT_SCRIPT)?
+        b.add(.Post, "/api/xmodem", RT_XMODEM)?
+        b.add(.Post, "/api/inspect", RT_INSPECT)?
+        b.add(.Post, "/api/profile", RT_PROFILE)?
+        b.add(.Post, "/api/replay", RT_REPLAY)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_id() {
+            RT_INDEX => {
+                http.Response.text(200, web_workbench_html())
+                    .with_content_type("text/html; charset=utf-8")
+            }
+            RT_STATE => {
+                let since_str = parse_query_param(req.query(), "since")
+                let since_seq = std.num.parse_u64(since_str) ?? 0
+                let snap = WebSessionStore.snapshot_and_poll(since_seq)
+                http.Response.json(200, snap)
+            }
+            RT_CONNECT => {
+                match decode_req_body<SerialConfig>(req) {
+                    .Ok(cfg) => http.Response.json(200, ApiOk { ok: WebSessionStore.connect_with(cfg) })
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_DISCONNECT => {
+                WebSessionStore.disconnect()
+                http.Response.json(200, ApiOk { ok: true })
+            }
+            RT_REFRESH_PORTS => {
+                WebSessionStore.refresh_ports()
+                http.Response.json(200, ApiOk { ok: true })
+            }
+            RT_SEND => {
+                match decode_req_body<SendReq>(req) {
+                    .Ok(body) => http.Response.json(200, ApiOk { ok: WebSessionStore.send_req(body) })
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_MACRO => {
+                match decode_req_body<MacroReq>(req) {
+                    .Ok(body) => http.Response.json(200, ApiOk { ok: WebSessionStore.fire_macro(body.index) })
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_SETTINGS => {
+                match decode_req_body<SettingsPatch>(req) {
+                    .Ok(patch) => {
+                        WebSessionStore.patch_settings(patch)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_PINS => {
+                match decode_req_body<PinReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.pin_action(body.action)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_CLEAR => {
+                match decode_req_body<ClearReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.clear_target(body.target)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_PLOTTER_TOGGLE => {
+                match decode_req_body<PlotToggleReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.toggle_plotter(body)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_TABS => {
+                match decode_req_body<TabReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.tab_action(body)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_TRIGGERS => {
+                match decode_req_body<TriggerReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.trigger_action(body)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_SCRIPT => {
+                match decode_req_body<ScriptReq>(req) {
+                    .Ok(body) => http.Response.json(200, WebSessionStore.run_lua(body.code))
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_XMODEM => {
+                match decode_req_body<XmodemReq>(req) {
+                    .Ok(body) => http.Response.json(200, WebSessionStore.run_xmodem(body))
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_INSPECT => {
+                match decode_req_body<InspectReq>(req) {
+                    .Ok(body) => {
+                        let data: Vec<u8> = if !body.hex.is_empty() {
+                            parse_hex_input(body.hex) ?? std.bytes.of_str(body.text)
+                        } else {
+                            std.bytes.of_str(body.text)
+                        }
+                        http.Response.json(200, inspect_packet(data.view_of()))
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_PROFILE => {
+                match decode_req_body<ProfileReq>(req) {
+                    .Ok(body) => {
+                        WebSessionStore.apply_profile(body.index)
+                        http.Response.json(200, ApiOk { ok: true })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_REPLAY => {
+                match decode_req_body<ReplayReq>(req) {
+                    .Ok(body) => {
+                        let n = WebSessionStore.replay_jsonl(body.jsonl)
+                        http.Response.json(200, ReplayRes { ok: true, replayed: n })
+                    }
+                    .Err(msg) => http.Response.error_json(400, "bad_request", msg)
+                }
+            }
+            RT_EXPORT => {
+                let fmt = parse_query_param(req.query(), "format")
+                let ext = match std.text.ascii_lower_str(fmt) {
+                    "csv" => "csv"
+                    "jsonl" => "jsonl"
+                    _ => "log"
+                }
+                let ct = match ext {
+                    "csv" => "text/csv; charset=utf-8"
+                    "jsonl" => "application/x-ndjson; charset=utf-8"
+                    _ => "text/plain; charset=utf-8"
+                }
+                let data = WebSessionStore.export_log(ext)
+                http.Response.text(200, move data)
+                    .with_content_type(ct)
+                    .with_header("Content-Disposition", "attachment; filename=\"bloodline_capture.${ext}\"")
+            }
+            _ => http.Response.status_json(404)
+        }
+    }
+}
+
+/// Starts the native Blood HTTP server for the Graphical Web Workbench.
+pub fn run_web_server(cfg: AppConfig, port: u16, auto_connect: bool) -> u8 needs {
+    SerialBus,
+    std.sys.Clock,
+    std.sys.Net,
+    std.sys.Poll,
+    std.sys.Stdio,
+    std.sys.Signals,
+} {
+    provide { WebSessionStore.Live(cfg, auto_connect), BloodLineWebApp } {
+        let listener = try { http.listen(port)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("bloodline: failed to bind 127.0.0.1:${port}: $e")
+                return 1
+            }
+        }
+        defer { std.sys.Net.close(move listener) ?? () }
+
+        let signals = try { std.sys.Signals.open([.Int, .Term])? } catch {
+            e => {
+                std.sys.Stdio.eprintln("bloodline: failed to register signal watcher: $e")
+                return 1
+            }
+        }
+        defer { std.sys.Signals.close(move signals) ?? () }
+
+        std.sys.Stdio.eprintln("BloodLine Web Workbench listening on http://127.0.0.1:${port}")
+        std.sys.Stdio.eprintln("Press Ctrl+C to stop.")
+
+        let opts = http.ServeOptions {
+            tick_ms: .Some(40),
+            drain_ms: 1500,
+        }
+        let res = try {
+            http.serve_on_signals(listener, signals, opts, { _ =>
+                let _ = WebSessionStore.snapshot_and_poll(std.u64.MAX)
+                http.TickAction.Continue
+            })?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bloodline: web server stopped due to I/O error")
+                1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("bloodline: internal HTTP route conflict")
+                1u8
+            }
+        }
+        WebSessionStore.disconnect_all()
+        res
+    }
+}

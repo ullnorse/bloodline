@@ -1,0 +1,66 @@
+namespace bloodline
+
+test "cli: parses rustcom-compatible flags and BloodLine extensions" {
+    let args: Vec<str> = [
+        "-d", "/dev/ttyACM0",
+        "-b", "921600",
+        "-t", "7",
+        "-p", "even",
+        "-s", "2",
+        "-f", "hardware",
+        "--hex",
+        "--line-end", "crlf",
+        "--frame", "slip",
+        "--theme", "light",
+        "--web",
+        "--port", "8888",
+        "--filter", "temp:[0-9]+",
+    ]
+    let opts = parse_cli_args(args.view_of())?
+    assert opts.mode == .Web
+    assert opts.web_port == 8888
+    assert opts.auto_connect
+    assert opts.device == .Some("/dev/ttyACM0")
+    assert opts.baud_rate == .Some(921_600)
+    assert opts.data_bits == .Some(.Seven)
+    assert opts.parity == .Some(.Even)
+    assert opts.stop_bits == .Some(.Two)
+    assert opts.flow_control == .Some(.Hardware)
+    assert opts.view_mode == .Some(.Hex)
+    assert opts.line_ending == .Some(.CrLf)
+    assert opts.frame_mode == .Some(.Slip)
+    assert opts.theme == .Some(.Light)
+    assert opts.filter_query == .Some("temp:[0-9]+")
+
+    let cfg = AppConfig.default_config()
+    apply_cli_overrides(mut cfg, opts)
+    assert cfg.serial.port == "/dev/ttyACM0"
+    assert cfg.serial.baud_rate == 921_600
+    assert cfg.serial.framing_code() == "7-E-2"
+    assert cfg.theme == .Light
+}
+
+test "cli: --sim selects virtual devices and rejects invalid flags" {
+    let a1: Vec<str> = ["--sim", "cobs", "--headless", "--max-lines", "3"]
+    let o1 = parse_cli_args(a1.view_of())?
+    assert o1.mode == .Headless
+    assert o1.device == .Some("sim://cobs-sensor")
+    assert o1.frame_mode == .Some(.Cobs)
+    assert o1.max_lines == .Some(3)
+    assert o1.auto_connect
+
+    let bad: Vec<str> = ["-p", "bogus"]
+    let failed = try { let _ = parse_cli_args(bad.view_of())?; false } catch { CliError { .. } => true }
+    assert failed
+}
+
+test "headless: --list prints virtual ports to captured stdout" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim, std.sys.Stdio.Capture } {
+        let rc = run_list_ports()
+        assert rc == 0
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert out.contains("sim://esp32-telemetry")
+        assert out.contains("sim://loopback")
+        assert out.contains("sim://cobs-sensor")
+    }
+}

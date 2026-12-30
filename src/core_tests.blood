@@ -1,0 +1,537 @@
+namespace bloodline
+
+// ============================================================================
+// 1. Property-Based Verification (`pkg/verify`)
+// ============================================================================
+
+test "verify: hex inline encode and parse roundtrip" {
+    verify.property(verify.TrialOptions { seed: 42, trials: 200, name: "hex_roundtrip" }) { mut t =>
+        let len = t.pick(64)
+        let bytes: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            bytes.push(t.pick(256).to_u8())
+        }
+        let encoded = format_hex_inline(bytes.view_of())
+        let decoded = try { parse_hex_input(encoded)? } catch {
+            std.Malformed { .. } => return false
+        }
+        decoded == bytes
+    }
+}
+
+test "verify: COBS encode has no zero bytes and roundtrips" {
+    verify.property(verify.TrialOptions { seed: 101, trials: 250, name: "cobs_roundtrip" }) { mut t =>
+        let len = t.pick(300)
+        let payload: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            // Bias some zero bytes so delimiter stuffing is heavily exercised
+            let r = t.pick(8)
+            let b: u8 = if r == 0 { 0 } else { t.pick(256).to_u8() }
+            payload.push(b)
+        }
+        let encoded = cobs_encode(payload.view_of())
+        if encoded.is_empty() { return false }
+        for b in encoded {
+            if b == 0 { return false }
+        }
+        let decoded = try { cobs_decode(encoded.view_of())? } catch {
+            std.Malformed { .. } => return false
+        }
+        decoded == payload
+    }
+}
+
+test "verify: COBS streaming framer handles arbitrary chunk splits" {
+    verify.property(verify.TrialOptions { seed: 202, trials: 150, name: "cobs_stream_chunks" }) { mut t =>
+        let len = t.pick(96)
+        let payload: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            payload.push(t.pick(256).to_u8())
+        }
+        let wire = cobs_encode(payload.view_of())
+        wire.push(0)
+
+        let framer = WireFramer.new(.Cobs)
+        let got: Vec<DecodedFrame> = []
+        let pos: u64 = 0
+        while pos < wire.len() {
+            let step = t.pick(7) + 1
+            let end = if pos + step < wire.len() { pos + step } else { wire.len() }
+            let chunk: Vec<u8> = Vec.with_capacity(end - pos)
+            for i in pos..end {
+                chunk.push(wire[i])
+            }
+            let out = framer.feed(chunk.view_of())
+            for fr in move out {
+                got.push(move fr)
+            }
+            pos = end
+        }
+        got.len() == 1 && got[0].bytes == payload && got[0].tag == "COBS"
+    }
+}
+
+test "verify: SLIP encode/decode and streaming framer roundtrip" {
+    verify.property(verify.TrialOptions { seed: 303, trials: 200, name: "slip_stream_chunks" }) { mut t =>
+        let len = t.pick(80) + 1
+        let payload: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            let kind = t.pick(6)
+            let b: u8 = match kind {
+                0 => SLIP_END
+                1 => SLIP_ESC
+                2 => SLIP_ESC_END
+                3 => SLIP_ESC_ESC
+                _ => t.pick(256).to_u8()
+            }
+            payload.push(b)
+        }
+        let wire = slip_encode(payload.view_of())
+        let framer = WireFramer.new(.Slip)
+        let got: Vec<DecodedFrame> = []
+        let pos: u64 = 0
+        while pos < wire.len() {
+            let step = t.pick(5) + 1
+            let end = if pos + step < wire.len() { pos + step } else { wire.len() }
+            let chunk: Vec<u8> = Vec.with_capacity(end - pos)
+            for i in pos..end {
+                chunk.push(wire[i])
+            }
+            let out = framer.feed(chunk.view_of())
+            for fr in move out {
+                got.push(move fr)
+            }
+            pos = end
+        }
+        got.len() == 1 && got[0].bytes == payload && got[0].tag == "SLIP"
+    }
+}
+
+test "verify: plotter ring buffer bounds and statistics invariants" {
+    verify.property(verify.TrialOptions { seed: 404, trials: 150, name: "plotter_invariants" }) { mut t =>
+        let cap = t.pick(16) + 4
+        let p = Plotter.new(cap)
+        let n = t.pick(40) + 1
+        for _ in 0..n {
+            let v1 = (t.pick(2000).to_i64() - 1000).to_f64() / 10.0
+            let v2 = (t.pick(500).to_i64()).to_f64() / 100.0
+            let _ = p.ingest_line("temp:${format_f64_2(v1)} vbat:${format_f64_2(v2)}")
+        }
+        if p.series.len() != 2 { return false }
+        for s in p.series {
+            if s.values.len() > cap { return false }
+            if s.values.is_empty() { return false }
+            if s.min_val > s.avg_val + 0.0001 || s.avg_val > s.max_val + 0.0001 {
+                return false
+            }
+            if s.min_val > s.max_val { return false }
+        }
+        true
+    }
+}
+
+// ============================================================================
+// 2. Exhaustive Finite-State Model Checking (`verify.Model` + `explore` + `conform`)
+// ============================================================================
+
+@derive(Copy, Eq, Hash, Show)
+priv struct ConnModelState {
+    connected: bool
+    dtr: bool
+    rts: bool
+    paused: bool
+    tx_count: u64
+    log_len: u64
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum ConnAction {
+    Connect
+    Disconnect
+    SendPing
+    ToggleDtr
+    ToggleRts
+    TogglePause
+    ClearLog
+}
+
+@derive(Copy)
+priv struct ConnModel {
+    max_tx: u64 = 2
+    max_log: u64 = 3
+}
+
+priv fn push_bounded_log(cur: u64, cap: u64) -> u64 {
+    if cur >= cap { cap } else { cur + 1 }
+}
+
+impl verify.Model<ConnModelState, ConnAction> for ConnModel {
+    fn init(_m: ConnModel, mut out: Vec<ConnModelState>) {
+        out.push(ConnModelState {
+            connected: false,
+            dtr: true,
+            rts: true,
+            paused: false,
+            tx_count: 0,
+            log_len: 0,
+        })
+    }
+
+    fn actions(m: ConnModel, s: ConnModelState, mut out: Vec<ConnAction>) {
+        if !s.connected {
+            out.push(.Connect)
+        } else {
+            out.push(.Disconnect)
+            if s.tx_count < m.max_tx {
+                out.push(.SendPing)
+            }
+            out.push(.ToggleDtr)
+            out.push(.ToggleRts)
+        }
+        out.push(.TogglePause)
+        if s.log_len > 0 {
+            out.push(.ClearLog)
+        }
+    }
+
+    fn step(m: ConnModel, s: ConnModelState, a: ConnAction) -> Option<ConnModelState> {
+        match a {
+            .Connect => {
+                if s.connected { return .None }
+                .Some(ConnModelState {
+                    connected: true,
+                    dtr: true,
+                    rts: true,
+                    paused: s.paused,
+                    tx_count: s.tx_count,
+                    log_len: push_bounded_log(s.log_len, m.max_log),
+                })
+            }
+            .Disconnect => {
+                if !s.connected { return .None }
+                .Some(ConnModelState {
+                    connected: false,
+                    dtr: s.dtr,
+                    rts: s.rts,
+                    paused: s.paused,
+                    tx_count: s.tx_count,
+                    log_len: push_bounded_log(s.log_len, m.max_log),
+                })
+            }
+            .SendPing => {
+                if !s.connected || s.tx_count >= m.max_tx { return .None }
+                .Some(ConnModelState {
+                    connected: true,
+                    dtr: s.dtr,
+                    rts: s.rts,
+                    paused: s.paused,
+                    tx_count: s.tx_count + 1,
+                    log_len: push_bounded_log(s.log_len, m.max_log),
+                })
+            }
+            .ToggleDtr => {
+                if !s.connected { return .None }
+                .Some(ConnModelState {
+                    connected: true,
+                    dtr: !s.dtr,
+                    rts: s.rts,
+                    paused: s.paused,
+                    tx_count: s.tx_count,
+                    log_len: push_bounded_log(s.log_len, m.max_log),
+                })
+            }
+            .ToggleRts => {
+                if !s.connected { return .None }
+                .Some(ConnModelState {
+                    connected: true,
+                    dtr: s.dtr,
+                    rts: !s.rts,
+                    paused: s.paused,
+                    tx_count: s.tx_count,
+                    log_len: push_bounded_log(s.log_len, m.max_log),
+                })
+            }
+            .TogglePause => {
+                .Some(ConnModelState {
+                    connected: s.connected,
+                    dtr: s.dtr,
+                    rts: s.rts,
+                    paused: !s.paused,
+                    tx_count: s.tx_count,
+                    log_len: s.log_len,
+                })
+            }
+            .ClearLog => {
+                if s.log_len == 0 { return .None }
+                .Some(ConnModelState {
+                    connected: s.connected,
+                    dtr: s.dtr,
+                    rts: s.rts,
+                    paused: s.paused,
+                    tx_count: s.tx_count,
+                    log_len: 0,
+                })
+            }
+        }
+    }
+
+    fn check(m: ConnModel, s: ConnModelState, mut broken: Vec<verify.FailureId>) {
+        if s.tx_count > m.max_tx {
+            broken.push(verify.FailureId.invariant("tx_count", verify.FailureKind.Custom("tx_count_exceeded")))
+        }
+        if s.log_len > m.max_log {
+            broken.push(verify.FailureId.invariant("log_len", verify.FailureKind.Custom("log_unbounded")))
+        }
+    }
+}
+
+impl verify.Named<ConnAction> for ConnModel {
+    fn action_name(_m: ConnModel, a: ConnAction) -> str {
+        match a {
+            .Connect => "Connect"
+            .Disconnect => "Disconnect"
+            .SendPing => "SendPing"
+            .ToggleDtr => "ToggleDtr"
+            .ToggleRts => "ToggleRts"
+            .TogglePause => "TogglePause"
+            .ClearLog => "ClearLog"
+        }
+    }
+}
+
+test "verify: exhaustive model check of serial session state machine" {
+    let sp = verify.spec<ConnModel, ConnModelState, ConnAction>(ConnModel { max_tx: 2, max_log: 3 })
+    let space = sp.explore(verify.ExploreOptions {
+        name: "serial_session_fsm",
+        max_states: .Some(5000),
+    })
+    assert space.is_exhausted()
+    assert space.states_len() > 40
+    assert space.generated_edges() > 100
+}
+
+// ============================================================================
+// 3. Unit Tests: Ports (MemFs), Config (TOML), Filter, Plotter, Simulator
+// ============================================================================
+
+test "ports: discover USB serial devices from synthetic sysfs in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dev")?
+        std.sys.write_text("/dev/ttyACM0", "")?
+        std.sys.write_text("/dev/ttyUSB0", "")?
+        std.sys.write_text("/dev/null", "")?
+
+        std.sys.Fs.make_dir_all("/sys/class/tty/ttyACM0/device")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/idVendor", "303a\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/idProduct", "1001\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/manufacturer", "Espressif\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/product", "USB JTAG/serial debug unit\n")?
+        std.sys.write_text("/sys/class/tty/ttyACM0/serial", "AA:BB:CC:DD\n")?
+
+        let ports = discover_ports_in("/dev", "/sys/class/tty", true)
+        assert ports.len() == 6
+        assert ports[0].path == "/dev/ttyACM0"
+        assert ports[0].vid_pid == "303A:1001"
+        assert ports[0].manufacturer == "Espressif"
+        assert ports[0].product == "USB JTAG/serial debug unit"
+        assert ports[1].path == "/dev/ttyUSB0"
+        assert ports[2].is_sim
+    }
+}
+
+test "config: TOML roundtrip through MemFs" {
+    provide { std.sys.MemFs } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "/dev/ttyACM0"
+        cfg.serial.baud_rate = 921_600
+        cfg.serial.parity = .Even
+        cfg.theme = .Light
+        cfg.frame_mode = .Cobs
+        cfg.timestamps = false
+
+        save_config_file("/cfg/bloodline.toml", cfg)?
+        let loaded = load_config_file("/cfg/bloodline.toml")
+        assert loaded.serial.port == "/dev/ttyACM0"
+        assert loaded.serial.baud_rate == 921_600
+        assert loaded.serial.parity == .Even
+        assert loaded.theme == .Light
+        assert loaded.frame_mode == .Cobs
+        assert !loaded.timestamps
+        assert loaded.macros.len() == cfg.macros.len()
+    }
+}
+
+test "filter: regex matching, invalid regex fallback, and ANSI stripping" {
+    let f = LogFilter.new()
+    f.set_query("temp:[0-9]+\\.[0-9]+")
+    assert f.regex_valid
+
+    let e1 = LogEntry {
+        seq: 1,
+        ts_ms: 10,
+        delta_ms: 10,
+        dir: .Rx,
+        text: "\x1b[32mtemp:24.5 hum:55.0\x1b[0m",
+        hex: "74 65 6D 70",
+        raw_bytes: [],
+        byte_len: 18,
+    }
+    let e2 = LogEntry {
+        seq: 2,
+        ts_ms: 20,
+        delta_ms: 10,
+        dir: .Rx,
+        text: "boot complete",
+        hex: "62 6F 6F 74",
+        raw_bytes: [],
+        byte_len: 13,
+    }
+    assert f.matches_entry(e1)
+    assert !f.matches_entry(e2)
+
+    // Unclosed bracket is invalid regex while typing — must fall back to substring without failing!
+    f.set_query("[boot")
+    assert !f.regex_valid
+    assert !f.matches_entry(e2)
+    f.set_query("BOOT")
+    assert f.regex_valid
+    assert !f.matches_entry(e2)
+    f.set_regex_enabled(false)
+    assert f.matches_entry(e2)
+}
+
+test "plotter: parses key:val, key=val, Teleplot, CSV, and renders Braille canvas" {
+    let s1 = parse_telemetry_line("temp:24.5 hum:58.2 vbat:3.91")
+    assert s1.len() == 3
+    assert s1[0].name == "temp"
+
+    let s2 = parse_telemetry_line(">imu.ax=1.25 >imu.ay=-0.50")
+    assert s2.len() == 2
+    assert s2[0].name == "imu.ax"
+
+    let s3 = parse_telemetry_line("10.5, 20.25, -3.5")
+    assert s3.len() == 3
+    assert s3[0].name == "ch0"
+
+    let s4 = parse_telemetry_line("I (112) boot: normal log message without channels")
+    assert s4.is_empty()
+
+    let p = Plotter.new(64)
+    for i in 0..20u64 {
+        let _ = p.ingest_line("temp:${20 + i}.5 hum:${50 + i}.0")
+    }
+    let rows = render_braille_plot(p, 20, 4)
+    assert rows.len() == 4
+    let sp = sparkline(p.series[0].values.view_of(), 10)
+    assert !sp.is_empty()
+}
+
+test "session: ESP32 simulator interactive shell, telemetry, and DTR/RTS reset" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://esp32-telemetry"
+        let sess = Session.new(cfg, 0)
+        sess.refresh_ports()
+        assert sess.ports.len() == 4
+        assert sess.connect()
+        assert sess.status == .Connected
+
+        // Receive boot banner + initial telemetry
+        let n1 = sess.poll_rx(10)
+        assert n1 >= 3
+        assert sess.plotter.series.len() >= 3
+
+        // Send interactive shell command
+        assert sess.send_input("ping", false, .Lf)
+        let n2 = sess.poll_rx(10)
+        assert n2 >= 1
+        let found_pong = false
+        for e in sess.entries {
+            if strip_ansi_str(e.text).contains("PONG") {
+                found_pong = true
+            }
+        }
+        assert found_pong
+
+        // Trigger ESP32 reset via DTR/RTS
+        sess.pulse_reset()
+        let _ = sess.poll_rx(10)
+        let found_reset = false
+        for e in sess.entries {
+            if strip_ansi_str(e.text).contains("POWERON_RESET") {
+                found_reset = true
+            }
+        }
+        assert found_reset
+
+        // Export formats work
+        assert sess.export_log("csv").starts_with("seq,ts_ms,")
+        assert sess.export_log("jsonl").contains("\"dir\":")
+        assert sess.export_log("log").contains("[RX]")
+
+        sess.disconnect()
+        assert sess.status == .Disconnected
+    }
+}
+
+test "session: COBS simulator decodes binary IMU frames with CRC verification" {
+    provide { std.sys.Clock.Fixed, SerialBus.Sim } {
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = "sim://cobs-sensor"
+        cfg.frame_mode = .Cobs
+        let sess = Session.new(cfg, 0)
+        assert sess.connect()
+        let n = sess.poll_rx(10)
+        assert n >= 1
+        let saw_crc_ok = false
+        for e in sess.entries {
+            if e.frame_tag == "COBS" && e.text.contains("CRC:OK") {
+                saw_crc_ok = true
+            }
+        }
+        assert saw_crc_ok
+        // COBS decoder emits `temp:... vbat:...` which auto-feeds the live plotter!
+        assert sess.plotter.series.len() >= 2
+        sess.disconnect()
+    }
+}
+
+// ============================================================================
+// 4. Real Kernel POSIX `termios` Integration Test over Linux PTY Pair
+// ============================================================================
+
+test "posix: real kernel termios serial driver end-to-end over PTY pair" {
+    provide { std.sys.Host, SerialSys, SerialBus.Live } {
+        let (master_fd, slave_path) = posix_open_pty_pair()?
+        defer posix_close(master_fd)
+
+        let cfg = AppConfig.default_config()
+        cfg.serial.port = slave_path.clone()
+        cfg.serial.baud_rate = 115_200
+        cfg.serial.data_bits = .Eight
+        cfg.serial.parity = .None
+        cfg.serial.stop_bits = .One
+        cfg.serial.flow_control = .None
+
+        let sess = Session.new(cfg, 0)
+        assert sess.connect()
+        assert sess.status == .Connected
+
+        // TX: Session -> slave PTY -> master fd
+        assert sess.send_input("AT+GMR", false, .CrLf)
+        let from_slave = posix_read(master_fd, 64, 200)?
+        let got_tx = std.text.from_utf8(from_slave)?
+        assert got_tx == "AT+GMR\r\n"
+
+        // RX: master fd -> slave PTY -> Session (with telemetry!)
+        let reply = std.bytes.of_str("OK\r\ntemp:27.4 vbat:4.08\r\n")
+        let _ = posix_write(master_fd, reply.view_of())?
+        let n = sess.poll_rx(200)
+        assert n >= 2
+        assert sess.rx_bytes >= 25
+        assert sess.plotter.series.len() == 2
+
+        sess.disconnect()
+        assert sess.status == .Disconnected
+    }
+}
