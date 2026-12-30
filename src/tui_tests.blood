@@ -27,12 +27,15 @@ test "tui: headless render, connect, plotter, hex view, theme toggle, and help m
         let _ = app.draw { mut v => tui_draw(mut st, mut v) }
         assert app.contains("PONG")
 
-        // Cycle to HEX view and Light theme
+        // Cycle to HEX view, toggle Light theme, and open/close Tools sidebar
         let _ = tui_handle_msg(mut st, .CycleView)
         let _ = tui_handle_msg(mut st, .ToggleTheme)
+        let _ = tui_handle_msg(mut st, .ToggleSidebar)
         let _ = app.draw { mut v => tui_draw(mut st, mut v) }
         assert app.contains("HEX")
-        assert app.contains("Light")
+        assert st.session.cfg.theme == .Light
+        assert app.contains("PORT & LINK")
+        let _ = tui_handle_msg(mut st, .ToggleSidebar)
 
         // Open Help modal
         let _ = tui_handle_msg(mut st, .ToggleHelp)

@@ -1,28 +1,29 @@
 namespace bloodline
 
 /// Returns the complete self-contained BloodLine Graphical Hardware Workbench HTML page.
-/// Unifies Tera Term (Lua expect/send + XMODEM-CRC + TCP), RealTerm (6 radices + CRC/struct inspector),
-/// HTerm (mixed TX + auto-CRC + macros), YAT (multi-tab sessions + triggers/auto-replies),
-/// tio (USB by-id topology reconnect), and Serial Studio / Teleplot (60fps normalized oscilloscope).
+/// Designed around progressive disclosure: calm, clutter-free serial console by default for
+/// day-to-day use, with a slide-over Workbench Drawer (`Tools`, Ctrl+B) housing full pro tools
+/// (Profiles, Framing, Pins/LEDs, Macros, Triggers, Lua 5.1 Automation, XMODEM-CRC/1K, Replay).
 pub fn web_workbench_html() -> str {
     r##"<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>BloodLine — Serial Terminal &amp; Hardware Workbench</title>
+<title>BloodLine — Serial Workbench</title>
 <style>
 :root {
-  --bg: #0b0f16;
-  --panel: #111824;
-  --panel-alt: #182233;
-  --panel-hover: #1e2a3f;
-  --border: #253247;
-  --border-hi: #f43f5e;
+  --bg: #0c1017;
+  --surface: #121822;
+  --surface-2: #182030;
+  --surface-hover: #1e293b;
+  --border: #232f42;
+  --border-subtle: rgba(148, 163, 184, 0.14);
   --fg: #e6edf3;
-  --dim: #7f8ea3;
+  --muted: #8494a8;
+  --faint: #59677a;
   --brand: #f43f5e;
-  --brand-glow: rgba(244, 63, 94, 0.25);
+  --brand-soft: rgba(244, 63, 94, 0.14);
   --ok: #3fb950;
   --warn: #e3b341;
   --err: #f85149;
@@ -33,16 +34,17 @@ pub fn web_workbench_html() -> str {
   --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 html[data-theme="light"] {
-  --bg: #f1f5f9;
-  --panel: #ffffff;
-  --panel-alt: #edf2f7;
-  --panel-hover: #e2e8f0;
-  --border: #cbd5e1;
-  --border-hi: #e11d48;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-hover: #e2e8f0;
+  --border: #dbe3ec;
+  --border-subtle: rgba(15, 23, 42, 0.08);
   --fg: #0f172a;
-  --dim: #64748b;
+  --muted: #64748b;
+  --faint: #94a3b8;
   --brand: #e11d48;
-  --brand-glow: rgba(225, 29, 72, 0.14);
+  --brand-soft: rgba(225, 29, 72, 0.10);
   --ok: #15803d;
   --warn: #b45309;
   --err: #dc2626;
@@ -52,274 +54,312 @@ html[data-theme="light"] {
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 13px; overflow: hidden; }
-.app { display: grid; grid-template-rows: 46px 34px 1fr 28px; height: 100vh; }
+.app { display: flex; flex-direction: column; height: 100vh; }
 
-/* Header */
+/* Base Controls */
+button, select, input, textarea {
+  font-family: inherit; font-size: 12px; color: var(--fg);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 9px; outline: none;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+button { cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 5px; user-select: none; white-space: nowrap; }
+button:hover { border-color: var(--muted); background: var(--surface-hover); }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 5px 8px; }
+button.ghost:hover { color: var(--fg); background: var(--surface-2); border-color: var(--border-subtle); }
+button.ghost.active { color: var(--fg); background: var(--surface-2); border-color: var(--border); }
+button.primary { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+button.primary:hover { filter: brightness(1.08); background: var(--brand); border-color: var(--brand); }
+button.ok { background: var(--ok); border-color: var(--ok); color: #05160a; font-weight: 600; }
+button.ok:hover { filter: brightness(1.06); background: var(--ok); border-color: var(--ok); }
+button.danger { background: rgba(248, 81, 73, 0.14); border-color: rgba(248, 81, 73, 0.45); color: var(--err); font-weight: 600; }
+button.danger:hover { background: var(--err); border-color: var(--err); color: #fff; }
+button.warn { background: rgba(227, 179, 65, 0.16); border-color: rgba(227, 179, 65, 0.45); color: var(--warn); font-weight: 600; }
+button.warn:hover { background: var(--warn); border-color: var(--warn); color: #1a1202; }
+button.pill-on { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.12); color: var(--rx); }
+
+/* Top Header (Calm, Essential Day-to-Day Controls) */
 header {
+  height: 48px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 10px;
+  padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); gap: 12px;
 }
-.brand-wrap { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.brand-pill {
+.hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand {
+  display: inline-flex; align-items: center; gap: 7px; font-weight: 700;
+  letter-spacing: 0.04em; font-size: 12.5px; color: var(--fg); user-select: none; margin-right: 4px;
+}
+.brand-dot {
+  width: 9px; height: 9px; border-radius: 3px;
   background: linear-gradient(135deg, var(--brand), #be123c);
-  color: #fff; font-weight: 800; letter-spacing: 0.08em; font-size: 11.5px;
-  padding: 4px 10px; border-radius: 6px; box-shadow: 0 0 14px var(--brand-glow);
-  user-select: none; flex-shrink: 0;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.45);
 }
-.status-pill {
-  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
-  padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 10.5px;
-  background: var(--panel-alt); border: 1px solid var(--border); letter-spacing: 0.03em;
+.conn-group {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
 }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
-.status-Connected .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
-.status-Connected { color: var(--ok); border-color: rgba(63,185,80,0.45); }
-.status-Reconnecting .dot { background: var(--warn); }
-.status-Reconnecting { color: var(--warn); border-color: rgba(227,179,65,0.45); }
-.status-Error .dot { background: var(--err); }
-.status-Error { color: var(--err); border-color: rgba(248,81,73,0.45); }
-.hdr-meta { font-family: var(--mono); font-size: 11.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hdr-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
+.status-Connected { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.status-Reconnecting { background: var(--warn); }
+.status-Error { background: var(--err); }
 
-/* Multi-Session Tab Bar */
+.port-select {
+  max-width: 340px; font-family: var(--mono); font-size: 12px;
+  background: var(--bg); border-color: var(--border); padding: 5px 8px;
+}
+.baud-select {
+  width: 94px; font-family: var(--mono); font-size: 12px;
+  background: var(--bg); border-color: var(--border); padding: 5px 7px;
+}
+.hdr-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.badge-count {
+  font-family: var(--mono); font-size: 10px; font-weight: 700;
+  padding: 1px 5px; border-radius: 999px; background: var(--brand-soft); color: var(--brand);
+}
+
+/* Multi-Session Tab Bar — Hidden Automatically When Only 1 Session Is Open */
 .tabbar {
-  display: flex; align-items: flex-end; gap: 4px; padding: 4px 12px 0 12px;
-  background: var(--bg); border-bottom: 1px solid var(--border); overflow-x: auto;
+  display: none; align-items: flex-end; gap: 4px; height: 32px; flex-shrink: 0;
+  padding: 4px 14px 0 14px; background: var(--bg); border-bottom: 1px solid var(--border); overflow-x: auto;
 }
+.tabbar.visible { display: flex; }
 .tab-item {
-  display: inline-flex; align-items: center; gap: 6px; height: 29px;
+  display: inline-flex; align-items: center; gap: 6px; height: 27px;
   padding: 0 10px; border-radius: 6px 6px 0 0; font-family: var(--mono); font-size: 11.3px;
-  background: var(--panel-alt); border: 1px solid var(--border); border-bottom: none;
-  color: var(--dim); cursor: pointer; user-select: none; max-width: 240px;
+  background: var(--surface-2); border: 1px solid var(--border); border-bottom: none;
+  color: var(--muted); cursor: pointer; user-select: none; max-width: 220px;
 }
-.tab-item:hover { color: var(--fg); background: var(--panel-hover); }
+.tab-item:hover { color: var(--fg); }
 .tab-item.active {
-  background: var(--panel); color: var(--fg); border-color: var(--border);
-  box-shadow: inset 0 2px 0 var(--brand); font-weight: 700;
+  background: var(--surface); color: var(--fg); box-shadow: inset 0 2px 0 var(--brand); font-weight: 600;
 }
 .tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-badge { background: var(--brand); color: #fff; font-size: 10px; padding: 0 5px; border-radius: 999px; font-weight: 700; }
-.tab-close { opacity: 0.55; font-weight: 700; padding: 0 3px; border-radius: 3px; }
-.tab-close:hover { opacity: 1; color: var(--err); background: rgba(248,81,73,0.12); }
-.tab-add { height: 24px; margin-bottom: 4px; padding: 0 9px; font-size: 11px; border-radius: 5px; color: var(--dim); }
-.tab-add:hover { color: var(--fg); }
+.tab-close { opacity: 0.55; padding: 0 2px; border-radius: 3px; }
+.tab-close:hover { opacity: 1; color: var(--err); }
 
-button, select, input, textarea {
-  font-family: inherit; font-size: 12px; color: var(--fg);
-  background: var(--panel-alt); border: 1px solid var(--border);
-  border-radius: 6px; padding: 4px 9px; outline: none;
-  transition: border-color 0.12s, background 0.12s, color 0.12s;
+/* Main Workspace Area */
+.workspace { flex: 1; display: flex; min-height: 0; overflow: hidden; position: relative; }
+.main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+
+/* Slim Stream Bar */
+.stream-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 14px; background: var(--bg); border-bottom: 1px solid var(--border-subtle); flex-shrink: 0;
 }
-button { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; user-select: none; }
-button:hover { border-color: var(--brand); background: var(--panel-hover); }
-button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
-button.primary:hover { filter: brightness(1.08); background: var(--brand); }
-button.ok { background: var(--ok); border-color: var(--ok); color: #05160a; }
-button.ok:hover { filter: brightness(1.06); background: var(--ok); }
-button.danger { background: var(--err); border-color: var(--err); color: #fff; }
-button.danger:hover { filter: brightness(1.06); background: var(--err); }
-button.warn { background: var(--warn); border-color: var(--warn); color: #1a1202; }
-button.warn:hover { filter: brightness(1.06); background: var(--warn); }
-button.active { border-color: var(--rx); background: rgba(56, 189, 248, 0.15); color: var(--rx); }
-button.subtle { background: transparent; border-color: transparent; color: var(--dim); padding: 2px 6px; }
-button.subtle:hover { color: var(--fg); background: var(--panel-alt); border-color: var(--border); }
+.filter-wrap {
+  display: flex; align-items: center; gap: 4px; flex: 1; max-width: 340px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 1px 4px 1px 8px;
+}
+.filter-wrap:focus-within { border-color: var(--muted); }
+.filter-wrap.invalid { border-color: var(--warn); }
+.filter-wrap input {
+  border: none; background: transparent; padding: 4px 2px; flex: 1; min-width: 0;
+  font-family: var(--mono); font-size: 12px;
+}
+.filter-wrap button { padding: 2px 6px; font-family: var(--mono); font-size: 11px; }
+.stream-actions { display: flex; align-items: center; gap: 4px; position: relative; }
+.view-select { font-family: var(--mono); font-size: 11.5px; padding: 4px 7px; background: var(--surface); }
 
-/* Workspace */
-.workspace { display: grid; grid-template-columns: 1fr 348px; min-height: 0; overflow: hidden; }
-.main-col { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-right: 1px solid var(--border); }
-.toolbar, .inspector-bar, .tx-bar, .scope-splitter { flex-shrink: 0; }
+/* Dropdown Menu ("More") */
+.more-menu {
+  display: none; position: absolute; right: 0; top: 34px; z-index: 40;
+  min-width: 196px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 5px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  flex-direction: column; gap: 2px;
+}
+.more-menu.open { display: flex; }
+.menu-item {
+  width: 100%; justify-content: space-between; border: none; background: transparent;
+  padding: 6px 8px; font-size: 12px; color: var(--fg); border-radius: 5px;
+}
+.menu-item:hover { background: var(--surface-2); border-color: transparent; }
+.menu-item .k { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.menu-sep { height: 1px; background: var(--border); margin: 4px 0; }
+
+/* Terminal Stream */
 .terminal-wrap {
-  position: relative; flex: 1; min-height: 80px; overflow-y: auto; padding: 6px 10px;
-  font-family: var(--mono); font-size: 12.2px; line-height: 1.5;
+  flex: 1; min-height: 80px; overflow-y: auto; padding: 10px 14px;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.56;
   background: var(--bg);
 }
 .term-empty {
-  color: var(--dim); padding: 36px 20px; text-align: center;
-  font-family: var(--sans); font-size: 12.5px; line-height: 1.6;
+  color: var(--muted); padding: 48px 20px; text-align: center;
+  font-family: var(--sans); font-size: 13px; line-height: 1.7;
 }
-.term-empty code { font-family: var(--mono); color: var(--rx); background: var(--panel-alt); padding: 1px 5px; border-radius: 4px; }
+.term-empty code { font-family: var(--mono); color: var(--rx); background: var(--surface-2); padding: 2px 6px; border-radius: 4px; font-size: 12px; }
 .log-row {
-  display: grid; grid-template-columns: auto auto 1fr; gap: 7px; padding: 1px 6px;
+  display: grid; grid-template-columns: auto auto 1fr; gap: 8px; padding: 1.5px 6px;
   border-radius: 4px; align-items: baseline; cursor: pointer; border-left: 2px solid transparent;
 }
-.log-row:hover { background: var(--panel-alt); }
-.log-row.selected { background: rgba(56, 189, 248, 0.13); border-left-color: var(--rx); }
-.log-row.hl-err { background: rgba(248, 81, 73, 0.12); border-left-color: var(--err); }
-.log-row.hl-warn { background: rgba(227, 179, 65, 0.11); border-left-color: var(--warn); }
+.log-row:hover { background: var(--surface); }
+.log-row.selected { background: rgba(56, 189, 248, 0.11); border-left-color: var(--rx); }
+.log-row.hl-err { background: rgba(248, 81, 73, 0.10); border-left-color: var(--err); }
+.log-row.hl-warn { background: rgba(227, 179, 65, 0.10); border-left-color: var(--warn); }
 .log-row.hl-ok { border-left-color: var(--ok); }
 .log-row.hl-info { border-left-color: var(--rx); }
-.log-ts { color: var(--dim); font-size: 11px; user-select: none; white-space: nowrap; }
-.log-dir { font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 4px; user-select: none; text-align: center; min-width: 28px; }
-.dir-Rx { color: var(--rx); background: rgba(56, 189, 248, 0.13); }
-.dir-Tx { color: var(--tx); background: rgba(246, 183, 60, 0.15); }
-.dir-Sys { color: var(--sys); background: rgba(192, 132, 252, 0.15); }
+.log-ts { color: var(--faint); font-size: 11px; user-select: none; white-space: nowrap; }
+.log-dir { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; user-select: none; text-align: center; min-width: 28px; }
+.dir-Rx { color: var(--rx); background: rgba(56, 189, 248, 0.12); }
+.dir-Tx { color: var(--tx); background: rgba(246, 183, 60, 0.14); }
+.dir-Sys { color: var(--sys); background: rgba(192, 132, 252, 0.13); }
 .log-body { white-space: pre-wrap; word-break: break-all; user-select: text; }
-.log-tag { color: var(--sys); font-weight: 700; margin-right: 5px; }
-.hex-dump-block { color: var(--rx); white-space: pre; font-size: 11.7px; }
+.log-tag { color: var(--sys); font-weight: 600; margin-right: 5px; }
+.hex-dump-block { color: var(--rx); white-space: pre; font-size: 11.8px; }
 
-/* RealTerm Packet & CRC Inspector Strip */
+/* Packet & CRC Inspector Strip (appears only on row click) */
 .inspector-bar {
   display: none; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 8px; padding: 5px 10px; background: var(--panel-alt);
-  border-top: 1px solid var(--rx); font-family: var(--mono); font-size: 11px;
+  gap: 8px; padding: 6px 14px; background: var(--surface);
+  border-top: 1px solid var(--rx); font-family: var(--mono); font-size: 11px; flex-shrink: 0;
 }
 .inspector-bar.open { display: flex; }
 .ins-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.ins-chip { background: var(--panel); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; }
+.ins-chip { background: var(--surface-2); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; }
 .ins-chip b { color: var(--rx); }
 
-/* Toolbar */
-.toolbar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 5px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--border);
-}
-.tool-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.seg-group { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--panel-alt); }
-.seg-group button { border: none; border-right: 1px solid var(--border); border-radius: 0; padding: 4px 7px; font-size: 11px; font-family: var(--mono); }
-.seg-group button:last-child { border-right: none; }
-.filter-input { width: 205px; font-family: var(--mono); padding: 4px 7px; }
-.filter-input.invalid { border-color: var(--warn); }
-
-/* Resizable Oscilloscope */
+/* Oscilloscope — Hidden When Idle, Auto-Appears on Telemetry or Manual Toggle */
 .scope-splitter {
-  height: 5px; cursor: ns-resize; background: var(--border);
+  display: none; height: 4px; cursor: ns-resize; background: var(--border); flex-shrink: 0;
   transition: background 0.12s;
 }
 .scope-splitter:hover, .scope-splitter.dragging { background: var(--brand); }
-.plot-hidden .scope-splitter, .plot-hidden .plotter-panel { display: none; }
-
 .plotter-panel {
-  display: flex; flex-direction: column; height: 220px; flex-shrink: 0; min-height: 0; overflow: hidden;
-  background: var(--panel);
+  display: none; flex-direction: column; height: 220px; flex-shrink: 0; min-height: 0; overflow: hidden;
+  background: var(--surface);
 }
-.plotter-panel.compact { height: 34px !important; }
-.plotter-panel.compact .plot-canvas-wrap { display: none; }
+.scope-open .scope-splitter { display: block; }
+.scope-open .plotter-panel { display: flex; }
 .plot-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 4px 10px; border-bottom: 1px solid var(--border); gap: 6px; min-height: 34px; flex-wrap: wrap;
+  padding: 5px 14px; border-bottom: 1px solid var(--border-subtle); gap: 8px; min-height: 34px; flex-wrap: wrap;
 }
-.plotter-panel.compact .plot-header { border-bottom: none; }
-.plot-legend { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.plot-legend { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .ch-pill {
-  display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px;
-  border-radius: 999px; font-family: var(--mono); font-size: 11px; font-weight: 700;
-  background: var(--panel-alt); border: 1px solid var(--border); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+  border-radius: 999px; font-family: var(--mono); font-size: 11px; font-weight: 600;
+  background: var(--surface-2); border: 1px solid var(--border); cursor: pointer;
 }
 .ch-pill:hover { border-color: var(--rx); }
-.ch-pill.off { opacity: 0.42; }
+.ch-pill.off { opacity: 0.4; }
 .ch-dot { width: 7px; height: 7px; border-radius: 50%; }
 .plot-canvas-wrap { position: relative; flex: 1; min-height: 0; background: var(--bg); }
 canvas#scope { width: 100%; height: 100%; display: block; }
 .scope-readout {
-  position: absolute; top: 6px; right: 8px; font-family: var(--mono); font-size: 11px;
-  color: var(--fg); background: var(--panel); border: 1px solid var(--border);
+  position: absolute; top: 6px; right: 10px; font-family: var(--mono); font-size: 11px;
+  color: var(--fg); background: var(--surface); border: 1px solid var(--border);
   padding: 2px 8px; border-radius: 5px; pointer-events: none; opacity: 0.92;
 }
 
-/* TX Bar */
+/* Calm TX Composer Bar */
 .tx-bar {
-  display: flex; align-items: center; gap: 5px; padding: 7px 10px;
-  background: var(--panel); border-top: 1px solid var(--border);
+  display: flex; align-items: center; gap: 6px; padding: 8px 14px;
+  background: var(--surface); border-top: 1px solid var(--border); flex-shrink: 0;
 }
-.tx-input { flex: 1; font-family: var(--mono); padding: 6px 9px; font-size: 12.4px; background: var(--bg); }
+.tx-input { flex: 1; font-family: var(--mono); padding: 7px 10px; font-size: 12.6px; background: var(--bg); }
 .tx-input:focus { border-color: var(--brand); }
+.tx-adv { display: none; align-items: center; gap: 5px; }
+.tx-adv.open { display: inline-flex; }
 
-/* Right Sidebar + Pro Tabs */
-aside {
-  background: var(--panel); display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+/* Slide-Over Workbench Drawer (Hidden by Default for Day-to-Day Simplicity) */
+aside.drawer {
+  width: 0; overflow: hidden; opacity: 0; pointer-events: none;
+  background: var(--surface); border-left: 1px solid transparent;
+  display: flex; flex-direction: column; min-height: 0; flex-shrink: 0;
+  transition: width 0.16s ease, opacity 0.14s ease;
 }
-.side-tabs {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
-  padding: 8px 10px 6px 10px; border-bottom: 1px solid var(--border);
+aside.drawer.open {
+  width: 360px; opacity: 1; pointer-events: auto; border-left-color: var(--border);
 }
-.side-tab { justify-content: center; font-size: 11.5px; padding: 5px 4px; }
-.side-tab.active { background: var(--brand); border-color: var(--brand); color: #fff; }
-.side-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
-.side-pane { display: none; flex-direction: column; gap: 10px; }
+.drawer-hdr {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px 6px 12px; border-bottom: 1px solid var(--border); gap: 6px;
+}
+.side-tabs { display: flex; gap: 3px; flex: 1; }
+.side-tab { flex: 1; justify-content: center; font-size: 11.2px; padding: 4px 5px; background: transparent; border-color: transparent; color: var(--muted); }
+.side-tab:hover { color: var(--fg); background: var(--surface-2); }
+.side-tab.active { background: var(--brand-soft); border-color: rgba(244, 63, 94, 0.35); color: var(--brand); font-weight: 600; }
+.side-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; min-width: 360px; }
+.side-pane { display: none; flex-direction: column; gap: 12px; }
 .side-pane.active { display: flex; }
 
-.card {
-  background: var(--panel-alt); border: 1px solid var(--border);
-  border-radius: 8px; padding: 9px; display: flex; flex-direction: column; gap: 7px;
+.section {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px;
 }
-.card-title {
-  font-size: 10.5px; font-weight: 800; letter-spacing: 0.08em;
-  text-transform: uppercase; color: var(--brand);
+.sec-title {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em;
+  text-transform: uppercase; color: var(--muted);
   display: flex; align-items: center; justify-content: space-between;
 }
-.field-grid { display: grid; grid-template-columns: 78px 1fr; gap: 5px; align-items: center; }
-.field-grid label { color: var(--dim); font-size: 11.2px; }
-.field-grid select, .field-grid input { width: 100%; background: var(--panel); }
-.port-meta { font-family: var(--mono); font-size: 10.7px; color: var(--dim); word-break: break-word; line-height: 1.35; }
+.field-grid { display: grid; grid-template-columns: 82px 1fr; gap: 6px; align-items: center; }
+.field-grid label { color: var(--muted); font-size: 11.5px; }
+.field-grid select, .field-grid input { width: 100%; background: var(--surface); }
+.port-meta { font-family: var(--mono); font-size: 10.8px; color: var(--muted); word-break: break-word; line-height: 1.4; }
 .apply-banner { display: none; justify-content: center; }
 .apply-banner.show { display: inline-flex; }
-.pin-row { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-.led-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.pin-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.led-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 .led {
-  text-align: center; padding: 3px 2px; border-radius: 5px; font-family: var(--mono);
-  font-size: 10px; font-weight: 700; background: var(--panel); border: 1px solid var(--border); color: var(--dim);
+  text-align: center; padding: 4px 2px; border-radius: 5px; font-family: var(--mono);
+  font-size: 10px; font-weight: 700; background: var(--surface); border: 1px solid var(--border); color: var(--faint);
 }
-.led.on { color: var(--ok); border-color: rgba(63,185,80,0.5); background: rgba(63,185,80,0.12); }
+.led.on { color: var(--ok); border-color: rgba(63,185,80,0.45); background: rgba(63,185,80,0.12); }
 
 /* Macros */
-.macro-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.macro-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .macro-wrap { position: relative; display: flex; }
 .macro-btn {
-  flex: 1; justify-content: center; font-family: var(--mono); font-size: 11px;
-  padding: 5px 18px 5px 6px; background: var(--panel); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1; justify-content: center; font-family: var(--mono); font-size: 11.2px;
+  padding: 6px 20px 6px 8px; background: var(--surface); overflow: hidden; text-overflow: ellipsis;
 }
 .macro-del {
   position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
-  border: none; background: transparent; color: var(--dim); padding: 1px 4px;
-  font-size: 11px; opacity: 0.45;
+  border: none; background: transparent; color: var(--muted); padding: 1px 4px; font-size: 11px; opacity: 0.45;
 }
 .macro-wrap:hover .macro-del { opacity: 1; }
 .macro-del:hover { color: var(--err); background: transparent; }
-.macro-add-form { display: none; flex-direction: column; gap: 5px; padding-top: 4px; border-top: 1px solid var(--border); }
-.macro-add-form.open { display: flex; }
 
-.export-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
-
-/* Triggers list */
+/* Triggers */
 .trig-row {
-  background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
-  padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+  padding: 7px 8px; display: flex; flex-direction: column; gap: 4px;
 }
 .trig-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .trig-pat { font-family: var(--mono); font-size: 11px; color: var(--rx); word-break: break-all; }
-.trig-hits { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--panel-alt); color: var(--dim); }
+.trig-hits { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
 
-/* Lua editor */
+/* Lua & XMODEM */
 textarea.code-box {
-  width: 100%; min-height: 176px; font-family: var(--mono); font-size: 11.5px; line-height: 1.45;
+  width: 100%; min-height: 185px; font-family: var(--mono); font-size: 11.5px; line-height: 1.48;
   background: var(--bg); color: var(--fg); padding: 8px; resize: vertical;
 }
 .script-out {
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-  padding: 7px; font-family: var(--mono); font-size: 11px; max-height: 155px; overflow-y: auto;
+  padding: 8px; font-family: var(--mono); font-size: 11px; max-height: 165px; overflow-y: auto;
   white-space: pre-wrap; color: var(--ok);
 }
 .script-out.err { color: var(--err); border-color: var(--err); }
 
 /* Toast */
 .toast {
-  position: fixed; right: 16px; bottom: 38px; z-index: 50;
-  padding: 7px 12px; border-radius: 7px; font-size: 12px; font-weight: 600;
-  background: var(--panel); color: var(--fg); border: 1px solid var(--brand);
-  box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  position: fixed; right: 16px; bottom: 34px; z-index: 60;
+  padding: 7px 12px; border-radius: 7px; font-size: 12px; font-weight: 500;
+  background: var(--surface); color: var(--fg); border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.32);
   opacity: 0; transform: translateY(8px); pointer-events: none;
-  transition: opacity 0.18s, transform 0.18s;
+  transition: opacity 0.16s, transform 0.16s;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
 .toast.err { border-color: var(--err); color: var(--err); }
 
-/* Footer */
+/* Minimal Quiet Footer */
 footer {
+  height: 24px; flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border);
-  font-family: var(--mono); font-size: 11px; color: var(--dim);
+  padding: 0 14px; background: var(--surface); border-top: 1px solid var(--border-subtle);
+  font-family: var(--mono); font-size: 10.8px; color: var(--muted);
 }
-footer strong { color: var(--fg); }
+footer strong { color: var(--fg); font-weight: 600; }
 .a-30 { color: #6e7681; } .a-31 { color: #f85149; } .a-32 { color: #3fb950; }
 .a-33 { color: #e3b341; } .a-34 { color: #58a6ff; } .a-35 { color: #d2a8ff; }
 .a-36 { color: #39c5cf; } .a-37 { color: #e6edf3; } .a-bold { font-weight: 700; }
@@ -328,17 +368,29 @@ footer strong { color: var(--fg); }
 <body>
 <div class="app">
   <header>
-    <div class="brand-wrap">
-      <div class="brand-pill">BLOODLINE</div>
-      <div id="statusPill" class="status-pill status-Disconnected">
-        <span class="dot"></span><span id="statusText">DISCONNECTED</span>
+    <div class="hdr-left">
+      <div class="brand"><span class="brand-dot"></span>BLOODLINE</div>
+      <div class="conn-group">
+        <span id="statusDot" class="status-dot" title="Disconnected"></span>
+        <select id="hdrPort" class="port-select" onchange="onHeaderPortChange()" title="Serial port"></select>
+        <select id="hdrBaud" class="baud-select" onchange="onHeaderBaudChange()" title="Baud rate">
+          <option value="300">300</option><option value="1200">1200</option><option value="2400">2400</option>
+          <option value="4800">4800</option><option value="9600">9600</option><option value="19200">19200</option>
+          <option value="38400">38400</option><option value="57600">57600</option>
+          <option value="115200" selected>115200</option><option value="230400">230400</option>
+          <option value="460800">460800</option><option value="500000">500000</option>
+          <option value="921600">921600</option><option value="1000000">1000000</option>
+          <option value="2000000">2000000</option>
+        </select>
+        <button id="btnConn" class="ok" onclick="toggleConnect()">Connect</button>
       </div>
-      <div id="hdrMeta" class="hdr-meta">Ready · 115200 8-N-1 · Line</div>
     </div>
-    <div class="hdr-actions">
-      <button id="btnConn" class="ok" onclick="toggleConnect()">Connect</button>
-      <button id="btnPlotToggle" class="active" onclick="togglePlotPanel()">Plotter</button>
-      <button id="btnTheme" onclick="toggleTheme()">Theme: Dark</button>
+    <div class="hdr-right">
+      <button id="btnReset" class="ghost" onclick="pinAction('reset')" title="ESP32 hardware DTR/RTS reset pulse">Reset</button>
+      <button id="btnPlotToggle" class="ghost" onclick="togglePlotPanel()" title="Toggle live telemetry plotter">Plot <span id="plotBadge" class="badge-count" style="display:none">0</span></button>
+      <button class="ghost" onclick="addTab()" title="Open a second concurrent serial tab">+ Tab</button>
+      <button id="btnTools" class="ghost" onclick="toggleDrawer()" title="Open Workbench Tools (Ctrl+B)">Tools</button>
+      <button id="btnTheme" class="ghost" onclick="toggleTheme()" title="Switch Dark / Light theme">Dark</button>
     </div>
   </header>
 
@@ -346,25 +398,35 @@ footer strong { color: var(--fg); }
 
   <div class="workspace">
     <div id="mainCol" class="main-col">
-      <div class="toolbar">
-        <div class="tool-group">
-          <div class="seg-group">
-            <button id="vText" class="active" onclick="setView('Text')">TEXT</button>
-            <button id="vHex" onclick="setView('Hex')">HEX</button>
-            <button id="vDump" onclick="setView('HexDump')">DUMP</button>
-            <button id="vEsc" onclick="setView('Escapes')">ESC</button>
-            <button id="vBin" onclick="setView('Binary')">BIN</button>
-            <button id="vDec" onclick="setView('Decimal')">DEC</button>
-          </div>
-          <button id="btnTs" class="active" onclick="toggleSetting('timestamps')">TS</button>
-          <button id="btnAutoScroll" class="active" onclick="toggleSetting('auto_scroll')">Scroll</button>
-          <button id="btnPause" onclick="toggleSetting('paused')">Pause</button>
+      <div class="stream-bar">
+        <div id="filterWrap" class="filter-wrap">
+          <input id="filterInput" placeholder="Filter stream (Ctrl+/)..." oninput="onFilterInput()" />
+          <button id="btnRegex" class="ghost active" onclick="toggleRegex()" title="Toggle Regex vs Substring">.*</button>
         </div>
-        <div class="tool-group">
-          <input id="filterInput" class="filter-input" placeholder="Filter regex / text (Ctrl+/)..." oninput="onFilterInput()" />
-          <button id="btnRegex" class="active" onclick="toggleRegex()" title="Toggle Regex vs Substring">.*</button>
-          <button onclick="copyLog()">Copy</button>
-          <button onclick="clearTarget('log')" title="Clear log (Ctrl+K)">Clear</button>
+        <div class="stream-actions">
+          <select id="selView" class="view-select" onchange="setView(this.value)" title="Output radix / display mode">
+            <option value="Text">Text</option>
+            <option value="Hex">Hex</option>
+            <option value="HexDump">Hex Dump</option>
+            <option value="Escapes">Escapes</option>
+            <option value="Binary">Binary</option>
+            <option value="Decimal">Decimal</option>
+          </select>
+          <button id="btnPause" class="ghost" onclick="toggleSetting('paused')">Pause</button>
+          <button class="ghost" onclick="copyLog()">Copy</button>
+          <button class="ghost" onclick="clearTarget('log')" title="Clear log (Ctrl+K)">Clear</button>
+          <button id="btnMore" class="ghost" onclick="toggleMoreMenu(event)" title="Display & capture options">···</button>
+          <div id="moreMenu" class="more-menu">
+            <button class="menu-item" onclick="toggleSetting('timestamps')"><span>Timestamps</span><span id="mTs" class="k">ON</span></button>
+            <button class="menu-item" onclick="toggleSetting('auto_scroll')"><span>Auto-scroll</span><span id="mScroll" class="k">ON</span></button>
+            <button class="menu-item" onclick="refreshPorts();closeMoreMenu()"><span>Refresh Ports</span><span class="k">↻</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" onclick="downloadExport('log');closeMoreMenu()"><span>Export Text Log</span><span class="k">.LOG</span></button>
+            <button class="menu-item" onclick="downloadExport('csv');closeMoreMenu()"><span>Export CSV</span><span class="k">.CSV</span></button>
+            <button class="menu-item" onclick="downloadExport('jsonl');closeMoreMenu()"><span>Export Replay</span><span class="k">.JSONL</span></button>
+            <button class="menu-item" onclick="document.getElementById('replayFile').click();closeMoreMenu()"><span>Replay Capture…</span><span class="k">↑</span></button>
+          </div>
+          <input type="file" id="replayFile" accept=".jsonl,.txt" style="display:none" onchange="uploadReplay(event)" />
         </div>
       </div>
 
@@ -372,20 +434,20 @@ footer strong { color: var(--fg); }
 
       <div id="inspectorBar" class="inspector-bar">
         <div id="insChips" class="ins-chips">Click any packet row to inspect CRCs &amp; packed integers</div>
-        <button style="padding:2px 7px;" onclick="closeInspector()">×</button>
+        <button class="ghost" style="padding:2px 7px;" onclick="closeInspector()">×</button>
       </div>
 
-      <div id="scopeSplitter" class="scope-splitter" title="Drag to resize Oscilloscope"></div>
-      <div id="plotterPanel" class="plotter-panel compact">
+      <div id="scopeSplitter" class="scope-splitter" title="Drag to resize plotter"></div>
+      <div id="plotterPanel" class="plotter-panel">
         <div class="plot-header">
           <div id="plotLegend" class="plot-legend">
-            <span style="color:var(--dim);font-size:11px;">Oscilloscope · idle — auto-plots <code>key:val</code>, <code>key=val</code>, <code>&gt;key:val</code>, JSON &amp; CSV</span>
+            <span style="color:var(--muted);font-size:11.5px;">Waiting for numeric telemetry (<code>key:val</code>, <code>key=val</code>, JSON, CSV)…</span>
           </div>
-          <div class="tool-group">
-            <button id="btnNorm" class="active" onclick="toggleNorm()" title="Normalize multi-unit channels">Norm</button>
-            <button id="btnPlotPause" onclick="togglePlotPause()">Hold</button>
-            <button onclick="exportPlotCsv()" title="Download plotted channel series as CSV">CSV</button>
-            <button onclick="clearTarget('plot')">Clear</button>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <button id="btnNorm" class="ghost active" onclick="toggleNorm()" title="Normalize multi-unit channels">Norm</button>
+            <button id="btnPlotPause" class="ghost" onclick="togglePlotPause()">Hold</button>
+            <button class="ghost" onclick="exportPlotCsv()" title="Export plotted samples as CSV">CSV</button>
+            <button class="ghost" onclick="clearTarget('plot')">Clear</button>
           </div>
         </div>
         <div class="plot-canvas-wrap">
@@ -395,18 +457,21 @@ footer strong { color: var(--fg); }
       </div>
 
       <div class="tx-bar">
-        <button id="btnTxMode" class="active" onclick="cycleTxMode()" title="Cycle Text / Hex / HTerm Mixed">TXT</button>
-        <input id="txInput" class="tx-input" placeholder="Type command and press Enter (Up/Down for history)..." onkeydown="onTxKey(event)" />
-        <select id="selChecksum" onchange="setChecksum(this.value)" title="Auto-append wire checksum / CRC">
-          <option value="None">NoCRC</option>
-          <option value="Xor8">+XOR8</option>
-          <option value="Sum8">+SUM8</option>
-          <option value="Crc8Maxim">+CRC8</option>
-          <option value="Crc16Modbus">+MOD16</option>
-          <option value="Crc16Xmodem">+XMOD16</option>
-          <option value="Crc32">+CRC32</option>
-        </select>
-        <select id="selLineEnd" onchange="setLineEnd(this.value)">
+        <button id="btnTxAdv" class="ghost" onclick="toggleTxAdv()" title="Binary / Hex / Mixed TX & auto-CRC options">TXT</button>
+        <div id="txAdvGroup" class="tx-adv">
+          <button id="btnTxMode" class="pill-on" onclick="cycleTxMode()" title="Cycle Text / Hex / HTerm Mixed">TXT</button>
+          <select id="selChecksum" onchange="setChecksum(this.value)" title="Auto-append wire checksum / CRC">
+            <option value="None">NoCRC</option>
+            <option value="Xor8">+XOR8</option>
+            <option value="Sum8">+SUM8</option>
+            <option value="Crc8Maxim">+CRC8</option>
+            <option value="Crc16Modbus">+MOD16</option>
+            <option value="Crc16Xmodem">+XMOD16</option>
+            <option value="Crc32">+CRC32</option>
+          </select>
+        </div>
+        <input id="txInput" class="tx-input" placeholder="Send command… (Enter, ↑/↓ history)" onkeydown="onTxKey(event)" />
+        <select id="selLineEnd" onchange="setLineEnd(this.value)" title="Line ending">
           <option value="None">None</option>
           <option value="Lf" selected>+LF</option>
           <option value="Cr">+CR</option>
@@ -416,39 +481,33 @@ footer strong { color: var(--fg); }
       </div>
     </div>
 
-    <aside>
-      <div class="side-tabs">
-        <button id="stLink" class="side-tab active" onclick="switchSide('link')">Link</button>
-        <button id="stTrig" class="side-tab" onclick="switchSide('triggers')">Triggers</button>
-        <button id="stLua" class="side-tab" onclick="switchSide('lua')">Lua</button>
-        <button id="stXmod" class="side-tab" onclick="switchSide('xmodem')">XMODEM</button>
+    <!-- Collapsible Workbench Tools Drawer -->
+    <aside id="drawer" class="drawer">
+      <div class="drawer-hdr">
+        <div class="side-tabs">
+          <button id="stLink" class="side-tab active" onclick="switchSide('link')">Link</button>
+          <button id="stMacros" class="side-tab" onclick="switchSide('macros')">Macros</button>
+          <button id="stTrig" class="side-tab" onclick="switchSide('triggers')">Triggers</button>
+          <button id="stLua" class="side-tab" onclick="switchSide('lua')">Lua</button>
+          <button id="stXmod" class="side-tab" onclick="switchSide('xmodem')">XMODEM</button>
+        </div>
+        <button class="ghost" style="padding:3px 7px;" onclick="toggleDrawer(false)" title="Close Tools (Ctrl+B)">×</button>
       </div>
       <div class="side-body">
-        <!-- TAB 1: LINK, PROFILES, PINS, MACROS, EXPORT/REPLAY -->
+        <!-- DRAWER TAB 1: LINK, PROFILES, PINS -->
         <div id="pane-link" class="side-pane active">
-          <div class="card">
-            <div class="card-title">
-              <span>Port &amp; Profiles</span>
-              <button style="padding:2px 7px;font-size:10.5px;" onclick="refreshPorts()">Refresh Ports</button>
+          <div class="section">
+            <div class="sec-title">
+              <span>Connection &amp; Profiles</span>
+              <button class="ghost" style="padding:2px 6px;font-size:10.5px;" onclick="refreshPorts()">Refresh</button>
             </div>
             <div style="display:flex;gap:5px;">
-              <select id="selProfile" style="flex:1;background:var(--panel);"></select>
+              <select id="selProfile" style="flex:1;background:var(--surface);"></select>
               <button onclick="applySelectedProfile()">Load</button>
             </div>
-            <select id="selPort" onchange="onPortDropdownChange()" style="background:var(--panel);"></select>
-            <input id="customPort" placeholder="Custom path or tcp://host:port" oninput="markLinkDirty()" style="background:var(--panel);font-family:var(--mono);" />
+            <input id="customPort" placeholder="Custom path or tcp://host:port" oninput="markLinkDirty()" style="background:var(--surface);font-family:var(--mono);" />
             <div id="portMeta" class="port-meta">Select a physical UART or virtual lab device</div>
             <div class="field-grid">
-              <label>Baud rate</label>
-              <select id="selBaud" onchange="onBaudSelectChange()">
-                <option value="300">300</option><option value="1200">1200</option><option value="2400">2400</option>
-                <option value="4800">4800</option><option value="9600">9600</option><option value="19200">19200</option>
-                <option value="38400">38400</option><option value="57600">57600</option>
-                <option value="115200" selected>115200</option><option value="230400">230400</option>
-                <option value="460800">460800</option><option value="500000">500000</option>
-                <option value="921600">921600</option><option value="1000000">1000000</option>
-                <option value="2000000">2000000</option>
-              </select>
               <label>Custom baud</label>
               <input id="customBaud" type="number" min="0" placeholder="e.g. 74880, 250000" oninput="markLinkDirty()" />
               <label>Data / Par</label>
@@ -471,11 +530,11 @@ footer strong { color: var(--fg); }
               </select>
             </div>
             <button id="btnApplyReconn" class="warn apply-banner" onclick="applyAndReconnect()">Apply &amp; Reconnect</button>
-            <button id="btnAutoReconn" class="active" style="justify-content:center;" onclick="toggleSetting('auto_reconnect')">Auto-Reconnect (by-id): ON</button>
+            <button id="btnAutoReconn" class="pill-on" style="justify-content:center;" onclick="toggleSetting('auto_reconnect')">Auto-Reconnect (by-id): ON</button>
           </div>
 
-          <div class="card">
-            <div class="card-title"><span>Hardware Pins &amp; Modem LEDs</span></div>
+          <div class="section">
+            <div class="sec-title"><span>Hardware Pins &amp; Modem LEDs</span></div>
             <div class="pin-row">
               <button id="btnDtr" onclick="pinAction('dtr')">DTR: HIGH</button>
               <button id="btnRts" onclick="pinAction('rts')">RTS: HIGH</button>
@@ -491,60 +550,51 @@ footer strong { color: var(--fg); }
               <div id="ledRi" class="led">RI</div>
             </div>
           </div>
+        </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span>Quick Macros &amp; Auto-Send</span>
-              <button style="padding:2px 6px;font-size:10.5px;" onclick="toggleMacroForm()">+ New</button>
-            </div>
+        <!-- DRAWER TAB 2: MACROS & AUTO-SEND -->
+        <div id="pane-macros" class="side-pane">
+          <div class="section">
+            <div class="sec-title"><span>Quick Macros</span></div>
             <div id="macroGrid" class="macro-grid"></div>
-            <div id="macroAddForm" class="macro-add-form">
-              <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:4px;">
-                <input id="macName" placeholder="Label" style="background:var(--panel);" />
-                <input id="macPayload" placeholder="Payload / Hex" style="background:var(--panel);font-family:var(--mono);" />
-              </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
-                <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim);">
-                  <input type="checkbox" id="macHex" /> Hex bytes
-                </label>
-                <button class="primary" style="padding:3px 9px;" onclick="addMacro()">Add Macro</button>
-              </div>
+          </div>
+          <div class="section">
+            <div class="sec-title"><span>Add Macro</span></div>
+            <input id="macName" placeholder="Button label (e.g. REBOOT)" style="background:var(--surface);" />
+            <input id="macPayload" placeholder="Command text or hex bytes" style="background:var(--surface);font-family:var(--mono);" />
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--muted);">
+                <input type="checkbox" id="macHex" /> Hex bytes
+              </label>
+              <button class="primary" onclick="addMacro()">Add Macro</button>
             </div>
-            <div style="display:flex;align-items:center;gap:5px;">
-              <span style="color:var(--dim);font-size:11px;">Repeat ms:</span>
-              <input id="autoMs" type="number" min="100" value="1000" style="width:72px;font-family:var(--mono);background:var(--panel);" />
+          </div>
+          <div class="section">
+            <div class="sec-title"><span>Periodic Auto-Send</span></div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span style="color:var(--muted);font-size:11.5px;">Interval ms:</span>
+              <input id="autoMs" type="number" min="100" value="1000" style="width:82px;font-family:var(--mono);background:var(--surface);" />
               <button id="btnAutoSend" style="flex:1;justify-content:center;" onclick="toggleAutoSend()">Start</button>
             </div>
           </div>
-
-          <div class="card">
-            <div class="card-title"><span>Capture Export &amp; Replay</span></div>
-            <div class="export-row">
-              <button style="justify-content:center;" onclick="downloadExport('log')">.LOG</button>
-              <button style="justify-content:center;" onclick="downloadExport('csv')">.CSV</button>
-              <button style="justify-content:center;" onclick="downloadExport('jsonl')">.JSONL</button>
-            </div>
-            <input type="file" id="replayFile" accept=".jsonl,.txt" style="display:none" onchange="uploadReplay(event)" />
-            <button style="justify-content:center;" onclick="document.getElementById('replayFile').click()">Replay Saved .JSONL Capture</button>
-          </div>
         </div>
 
-        <!-- TAB 2: YAT TRIGGERS & AUTO-RESPONDERS -->
+        <!-- DRAWER TAB 3: TRIGGERS & AUTO-RESPONDERS -->
         <div id="pane-triggers" class="side-pane">
-          <div class="card">
-            <div class="card-title">
+          <div class="section">
+            <div class="sec-title">
               <span>Triggers &amp; Auto-Replies</span>
-              <button style="padding:2px 6px;font-size:10.5px;" onclick="postJson('/api/triggers',{action:'reset_counts'}).then(()=>pollNow(false))">Reset Hits</button>
+              <button class="ghost" style="padding:2px 6px;font-size:10.5px;" onclick="postJson('/api/triggers',{action:'reset_counts'}).then(()=>pollNow(false))">Reset Hits</button>
             </div>
             <div id="trigList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
-          <div class="card">
-            <div class="card-title"><span>Add Trigger Rule</span></div>
-            <input id="trName" placeholder="Rule name (e.g. Auto Login)" style="background:var(--panel);" />
-            <input id="trPat" placeholder="Regex or substring pattern" style="background:var(--panel);font-family:var(--mono);" />
-            <input id="trReply" placeholder="Optional auto-reply text" style="background:var(--panel);font-family:var(--mono);" />
+          <div class="section">
+            <div class="sec-title"><span>Add Trigger Rule</span></div>
+            <input id="trName" placeholder="Rule name (e.g. Auto Login)" style="background:var(--surface);" />
+            <input id="trPat" placeholder="Regex or substring pattern" style="background:var(--surface);font-family:var(--mono);" />
+            <input id="trReply" placeholder="Optional auto-reply text" style="background:var(--surface);font-family:var(--mono);" />
             <div style="display:flex;gap:5px;">
-              <select id="trHl" style="flex:1;background:var(--panel);">
+              <select id="trHl" style="flex:1;background:var(--surface);">
                 <option value="info">Highlight: Info</option>
                 <option value="ok">Highlight: OK (Green)</option>
                 <option value="warn">Highlight: Warn (Amber)</option>
@@ -556,41 +606,41 @@ footer strong { color: var(--fg); }
           </div>
         </div>
 
-        <!-- TAB 3: SANDBOXED LUA 5.1 AUTOMATION -->
+        <!-- DRAWER TAB 4: SANDBOXED LUA 5.1 AUTOMATION -->
         <div id="pane-lua" class="side-pane">
-          <div class="card">
-            <div class="card-title"><span>Lua 5.1 Automation (pkg/lua)</span></div>
+          <div class="section">
+            <div class="sec-title"><span>Lua 5.1 Automation (pkg/lua)</span></div>
             <div style="display:flex;gap:5px;">
-              <select id="selLuaPreset" style="flex:1;background:var(--panel);"></select>
+              <select id="selLuaPreset" style="flex:1;background:var(--surface);"></select>
               <button onclick="loadLuaPreset()">Load</button>
             </div>
             <textarea id="luaCode" class="code-box" spellcheck="false"></textarea>
-            <div style="font-size:10.5px;color:var(--dim);font-family:var(--mono);line-height:1.4;">
-              API: drain, send, send_line, send_hex, send_mixed, expect(pat,ms), sleep(ms), reset, set_dtr, set_rts, xmodem_send, crc8/16/32, log
+            <div style="font-size:10.5px;color:var(--muted);font-family:var(--mono);line-height:1.4;">
+              drain · send · send_line · send_hex · send_mixed · expect(pat,ms) · sleep · reset · set_dtr/rts · xmodem_send · crc8/16/32
             </div>
-            <button id="btnRunLua" class="primary" style="justify-content:center;" onclick="runLuaScript()">Run Sandboxed Lua Script</button>
+            <button id="btnRunLua" class="primary" style="justify-content:center;" onclick="runLuaScript()">Run Lua Script</button>
             <div id="luaOut" class="script-out">Ready. Pick a preset or write Lua expect/send automation.</div>
           </div>
         </div>
 
-        <!-- TAB 4: XMODEM-CRC / XMODEM-1K BOOTLOADER FLASHER -->
+        <!-- DRAWER TAB 5: XMODEM-CRC / 1K -->
         <div id="pane-xmodem" class="side-pane">
-          <div class="card">
-            <div class="card-title"><span>XMODEM-CRC / 1K Transfer</span></div>
-            <p style="font-size:11.5px;color:var(--dim);line-height:1.45;">
-              Streams binary firmware blocks (128B SOH or 1024B STX) with CRC-16/XMODEM handshake (<code>'C'</code>, <code>ACK</code>/<code>NAK</code>, <code>EOT</code>). Connect to <code>sim://uboot-xmodem</code> and run <code>loadx</code> to test!
+          <div class="section">
+            <div class="sec-title"><span>XMODEM-CRC / 1K Transfer</span></div>
+            <p style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+              Streams 128B SOH or 1024B STX blocks with CRC-16/XMODEM handshake. Try <code>sim://uboot-xmodem</code> + <code>loadx</code>.
             </p>
             <textarea id="xmPayload" class="code-box" style="min-height:110px;">BLOODLINE_FIRMWARE_IMAGE_V0.2_VERIFIED_PAYLOAD</textarea>
             <div style="display:flex;gap:6px;align-items:center;">
-              <select id="xmMode" style="flex:1;background:var(--panel);">
+              <select id="xmMode" style="flex:1;background:var(--surface);">
                 <option value="128">XMODEM-CRC (128B SOH)</option>
                 <option value="1024">XMODEM-1K (1024B STX)</option>
               </select>
-              <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim);">
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);">
                 <input type="checkbox" id="xmHex" /> Hex
               </label>
             </div>
-            <button class="primary" style="justify-content:center;" onclick="runXmodem()">Send XMODEM Transfer</button>
+            <button class="primary" style="justify-content:center;" onclick="runXmodem()">Send XMODEM</button>
             <div id="xmOut" class="script-out">Idle.</div>
           </div>
         </div>
@@ -599,8 +649,8 @@ footer strong { color: var(--fg); }
   </div>
 
   <footer>
-    <div id="footerLeft">BloodLine · <strong>Blood</strong> · Lua 5.1 · XMODEM-CRC · pkg/verify</div>
-    <div id="footerRight">TX: <strong>0 B</strong> | RX: <strong>0 B</strong> | Δ 0ms</div>
+    <div id="footerLeft">Disconnected</div>
+    <div id="footerRight">TX <strong>0 B</strong> · RX <strong>0 B</strong></div>
   </footer>
 </div>
 
@@ -618,9 +668,11 @@ let lastRenderKey = '';
 let selectedSeq = null;
 let txHistory = [];
 let histPos = -1;
-let plotVisible = true;
+let plotUserOverride = null; // null = auto (open when series > 0), true/false = user forced
 let plotNormalized = true;
-let scopeHeight = 220;
+let scopeHeight = 215;
+let drawerOpen = false;
+let txAdvOpen = false;
 let autoSendTimer = null;
 let filterDebounce = null;
 let hoverX = null;
@@ -642,7 +694,7 @@ function showToast(msg, isErr) {
   el.textContent = msg;
   el.className = 'toast show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, 2600);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, 2400);
 }
 
 function fmtBytes(n) {
@@ -720,32 +772,75 @@ async function postJson(url, body) {
   return r.json();
 }
 
+function toggleDrawer(force) {
+  drawerOpen = (force === undefined) ? !drawerOpen : !!force;
+  document.getElementById('drawer').className = 'drawer' + (drawerOpen ? ' open' : '');
+  document.getElementById('btnTools').className = 'ghost' + (drawerOpen ? ' active' : '');
+  setTimeout(drawScope, 180);
+}
+
 function switchSide(name) {
-  ['link','triggers','lua','xmodem'].forEach(k => {
+  ['link','macros','triggers','lua','xmodem'].forEach(k => {
     document.getElementById('pane-' + k).className = 'side-pane' + (k === name ? ' active' : '');
   });
   document.getElementById('stLink').className = 'side-tab' + (name === 'link' ? ' active' : '');
+  document.getElementById('stMacros').className = 'side-tab' + (name === 'macros' ? ' active' : '');
   document.getElementById('stTrig').className = 'side-tab' + (name === 'triggers' ? ' active' : '');
   document.getElementById('stLua').className = 'side-tab' + (name === 'lua' ? ' active' : '');
   document.getElementById('stXmod').className = 'side-tab' + (name === 'xmodem' ? ' active' : '');
 }
 
+function toggleMoreMenu(ev) {
+  ev.stopPropagation();
+  document.getElementById('moreMenu').classList.toggle('open');
+}
+function closeMoreMenu() { document.getElementById('moreMenu').classList.remove('open'); }
+window.addEventListener('click', () => closeMoreMenu());
+
+function toggleTxAdv(force) {
+  txAdvOpen = (force === undefined) ? !txAdvOpen : !!force;
+  document.getElementById('txAdvGroup').className = 'tx-adv' + (txAdvOpen ? ' open' : '');
+  document.getElementById('btnTxAdv').style.display = txAdvOpen ? 'none' : '';
+}
+
 function renderTabs(st) {
+  const bar = document.getElementById('tabbar');
+  const show = st.tabs.length > 1;
+  bar.className = 'tabbar' + (show ? ' visible' : '');
+  if (!show) return;
   const sig = st.tabs.map(t => `${t.index}:${t.name}:${t.status}:${t.unread}:${t.active}`).join('|');
   if (sig === lastTabsSig) return;
   lastTabsSig = sig;
-  const bar = document.getElementById('tabbar');
-  const html = st.tabs.map(t => {
-    const dotCol = t.status === 'Connected' ? 'var(--ok)' : t.status === 'Error' ? 'var(--err)' : 'var(--dim)';
+  bar.innerHTML = st.tabs.map(t => {
+    const dotCol = t.status === 'Connected' ? 'var(--ok)' : t.status === 'Error' ? 'var(--err)' : 'var(--faint)';
     const badge = t.unread > 0 ? `<span class="tab-badge">${t.unread}</span>` : '';
-    const close = st.tabs.length > 1 ? `<span class="tab-close" onclick="event.stopPropagation();closeTab(${t.index})">×</span>` : '';
-    return `<div class="tab-item ${t.active ? 'active' : ''}" title="${escHtml(t.port)}" onclick="selectTab(${t.index})"><span class="dot" style="background:${dotCol}"></span><span class="tab-label">${escHtml(shortTabName(t.name))}</span>${badge}${close}</div>`;
+    const close = `<span class="tab-close" onclick="event.stopPropagation();closeTab(${t.index})">×</span>`;
+    return `<div class="tab-item ${t.active ? 'active' : ''}" title="${escHtml(t.port)}" onclick="selectTab(${t.index})"><span class="status-dot" style="width:7px;height:7px;background:${dotCol}"></span><span class="tab-label">${escHtml(shortTabName(t.name))}</span>${badge}${close}</div>`;
   }).join('');
-  bar.innerHTML = html + `<button class="tab-add" onclick="addTab()">+ New Tab</button>`;
+}
+
+function populatePortsSelect(ports) {
+  const sig = ports.map(p => `${p.path}|${p.product}|${p.manufacturer}|${p.vid_pid}|${p.is_sim}`).join(';');
+  if (sig === lastPortsSig) return;
+  lastPortsSig = sig;
+  const selPort = document.getElementById('hdrPort');
+  const prev = selPort.value;
+  const hw = ports.filter(p => !p.is_sim);
+  const sims = ports.filter(p => p.is_sim);
+  const optHtml = p => {
+    const desc = [p.manufacturer, p.product].filter(Boolean).join(' ');
+    const label = desc ? `${p.path} — ${desc}` : p.path;
+    return `<option value="${escHtml(p.path)}">${escHtml(label)}</option>`;
+  };
+  let html = '';
+  if (hw.length) html += `<optgroup label="Physical Hardware (${hw.length})">${hw.map(optHtml).join('')}</optgroup>`;
+  if (sims.length) html += `<optgroup label="Virtual Lab">${sims.map(optHtml).join('')}</optgroup>`;
+  selPort.innerHTML = html;
+  if (prev && Array.from(selPort.options).some(o => o.value === prev)) selPort.value = prev;
 }
 
 function syncLinkFields(cfg) {
-  const selPort = document.getElementById('selPort');
+  const selPort = document.getElementById('hdrPort');
   const customPort = document.getElementById('customPort');
   const hasOpt = Array.from(selPort.options).some(o => o.value === cfg.port);
   if (hasOpt) {
@@ -755,7 +850,7 @@ function syncLinkFields(cfg) {
     customPort.value = cfg.port || '';
   }
 
-  const selBaud = document.getElementById('selBaud');
+  const selBaud = document.getElementById('hdrBaud');
   const customBaud = document.getElementById('customBaud');
   if (STD_BAUDS.has(cfg.baud_rate)) {
     selBaud.value = String(cfg.baud_rate);
@@ -780,90 +875,61 @@ function updateApplyBanner() {
   document.getElementById('btnApplyReconn').className = 'warn apply-banner' + (linkDirty && active ? ' show' : '');
 }
 
-function populatePortsSelect(ports) {
-  const sig = ports.map(p => `${p.path}|${p.product}|${p.manufacturer}|${p.vid_pid}|${p.is_sim}`).join(';');
-  if (sig === lastPortsSig) return;
-  lastPortsSig = sig;
-  const selPort = document.getElementById('selPort');
-  const prev = selPort.value;
-  const hw = ports.filter(p => !p.is_sim);
-  const sims = ports.filter(p => p.is_sim);
-  const optHtml = p => {
-    const desc = [p.manufacturer, p.product].filter(Boolean).join(' ');
-    const label = desc ? `${p.path} — ${desc}` : p.path;
-    return `<option value="${escHtml(p.path)}">${escHtml(label)}</option>`;
-  };
-  let html = '';
-  if (hw.length) html += `<optgroup label="Physical Hardware (${hw.length})">${hw.map(optHtml).join('')}</optgroup>`;
-  if (sims.length) html += `<optgroup label="Virtual Lab">${sims.map(optHtml).join('')}</optgroup>`;
-  selPort.innerHTML = html;
-  if (prev && Array.from(selPort.options).some(o => o.value === prev)) selPort.value = prev;
+function isScopeShown(st) {
+  const hasSeries = st && st.plotter && st.plotter.series && st.plotter.series.length > 0;
+  return plotUserOverride !== null ? plotUserOverride : hasSeries;
 }
 
 function syncControls(st, forceLinkSync) {
   document.documentElement.setAttribute('data-theme', st.theme === 'Light' ? 'light' : 'dark');
-  document.getElementById('btnTheme').textContent = 'Theme: ' + st.theme;
+  document.getElementById('btnTheme').textContent = st.theme;
   renderTabs(st);
 
-  const pill = document.getElementById('statusPill');
-  pill.className = 'status-pill status-' + st.status;
-  pill.title = st.last_error || st.status;
-  document.getElementById('statusText').textContent = st.status.toUpperCase();
+  const dot = document.getElementById('statusDot');
+  dot.className = 'status-dot status-' + st.status;
+  dot.title = st.last_error ? `${st.status}: ${st.last_error}` : st.status;
 
   const btnConn = document.getElementById('btnConn');
   const active = st.status === 'Connected' || st.status === 'Reconnecting';
   btnConn.textContent = active ? 'Disconnect' : 'Connect';
   btnConn.className = active ? 'danger' : 'ok';
 
-  const dBits = { Five:'5', Six:'6', Seven:'7', Eight:'8' }[st.config.data_bits] || '8';
-  const par = { None:'N', Odd:'O', Even:'E' }[st.config.parity] || 'N';
-  const sBits = { One:'1', Two:'2' }[st.config.stop_bits] || '1';
-  document.getElementById('hdrMeta').textContent = `${st.config.port} · ${st.config.baud_rate} ${dBits}-${par}-${sBits} · ${st.frame_mode}`;
-
-  // Profiles (keep clean placeholder)
+  // Profiles
   const selProf = document.getElementById('selProfile');
   if (selProf.options.length !== st.profiles.length + 1) {
-    selProf.innerHTML = `<option value="">Choose board profile…</option>` +
+    selProf.innerHTML = `<option value="">Load board profile…</option>` +
       st.profiles.map((p, idx) => `<option value="${idx}">${escHtml(p.name)}</option>`).join('');
   }
 
-  // Ports & Link controls
   populatePortsSelect(st.ports);
-  if (forceLinkSync || !linkDirty) {
-    syncLinkFields(st.config);
-  }
+  if (forceLinkSync || !linkDirty) syncLinkFields(st.config);
   updateApplyBanner();
 
-  // View modes
-  const vm = st.view_mode;
-  document.getElementById('vText').className = vm === 'Text' ? 'active' : '';
-  document.getElementById('vHex').className = vm === 'Hex' ? 'active' : '';
-  document.getElementById('vDump').className = vm === 'HexDump' ? 'active' : '';
-  document.getElementById('vEsc').className = vm === 'Escapes' ? 'active' : '';
-  document.getElementById('vBin').className = vm === 'Binary' ? 'active' : '';
-  document.getElementById('vDec').className = vm === 'Decimal' ? 'active' : '';
-
-  document.getElementById('btnTs').className = st.timestamps ? 'active' : '';
-  document.getElementById('btnAutoScroll').className = st.auto_scroll ? 'active' : '';
-  document.getElementById('btnPause').className = st.paused ? 'warn' : '';
+  document.getElementById('selView').value = st.view_mode;
+  document.getElementById('mTs').textContent = st.timestamps ? 'ON' : 'OFF';
+  document.getElementById('mScroll').textContent = st.auto_scroll ? 'ON' : 'OFF';
+  document.getElementById('btnPause').className = st.paused ? 'warn' : 'ghost';
   document.getElementById('btnPause').textContent = st.paused ? 'Paused' : 'Pause';
 
+  // TX mode & advanced controls
   const modeLbl = { Text:'TXT', Hex:'HEX', Mixed:'MIX' }[st.tx_input_mode] || 'TXT';
+  document.getElementById('btnTxAdv').textContent = modeLbl;
   const btnTx = document.getElementById('btnTxMode');
   btnTx.textContent = modeLbl;
-  btnTx.className = st.tx_input_mode === 'Hex' ? 'warn' : st.tx_input_mode === 'Mixed' ? 'primary' : 'active';
+  btnTx.className = st.tx_input_mode === 'Hex' ? 'warn' : st.tx_input_mode === 'Mixed' ? 'primary' : 'pill-on';
+  if (st.tx_input_mode !== 'Text' || st.tx_checksum !== 'None') toggleTxAdv(true);
   document.getElementById('txInput').placeholder =
-    st.tx_input_mode === 'Hex' ? 'Hex bytes (e.g. DE AD BE EF 0D 0A)...' :
-    st.tx_input_mode === 'Mixed' ? 'HTerm mixed (e.g. 0x02 "AT+VER" \\r\\n 0x03)...' :
-    'Type command and press Enter (Up/Down for history)...';
+    st.tx_input_mode === 'Hex' ? 'Hex bytes (e.g. DE AD BE EF 0D 0A)…' :
+    st.tx_input_mode === 'Mixed' ? 'Mixed TX (e.g. 0x02 "AT+VER" \\r\\n 0x03)…' :
+    'Send command… (Enter, ↑/↓ history)';
 
   document.getElementById('selChecksum').value = st.tx_checksum;
   document.getElementById('selLineEnd').value = st.line_ending;
   document.getElementById('selFrame').value = st.frame_mode;
   document.getElementById('btnAutoReconn').textContent = 'Auto-Reconnect (by-id): ' + (st.auto_reconnect ? 'ON' : 'OFF');
-  document.getElementById('btnAutoReconn').className = st.auto_reconnect ? 'active' : '';
-  document.getElementById('btnRegex').className = st.filter_regex ? 'active' : '';
-  document.getElementById('filterInput').className = 'filter-input' + (st.filter_valid ? '' : ' invalid');
+  document.getElementById('btnAutoReconn').className = st.auto_reconnect ? 'pill-on' : '';
+  document.getElementById('btnRegex').className = 'ghost' + (st.filter_regex ? ' active' : '');
+  document.getElementById('filterWrap').className = 'filter-wrap' + (st.filter_valid ? '' : ' invalid');
 
   // Pins
   const dtr = document.getElementById('btnDtr');
@@ -877,12 +943,11 @@ function syncControls(st, forceLinkSync) {
   document.getElementById('ledDcd').className = 'led' + (st.lines.dcd ? ' on' : '');
   document.getElementById('ledRi').className = 'led' + (st.lines.ri ? ' on' : '');
 
-  // Macros (diff-guarded with delete)
+  // Macros
   const macSig = st.macros.map(m => `${m.name}|${m.payload}|${m.is_hex}`).join(';');
   if (macSig !== lastMacrosSig) {
     lastMacrosSig = macSig;
-    const mGrid = document.getElementById('macroGrid');
-    mGrid.innerHTML = st.macros.map((m, idx) => `
+    document.getElementById('macroGrid').innerHTML = st.macros.map((m, idx) => `
       <div class="macro-wrap">
         <button class="macro-btn" title="${escHtml(m.is_hex ? 'HEX: ' + m.payload : m.payload)}" onclick="fireMacro(${idx})">${escHtml(m.name)}</button>
         <button class="macro-del" title="Remove macro" onclick="deleteMacro(${idx})">×</button>
@@ -890,19 +955,18 @@ function syncControls(st, forceLinkSync) {
     `).join('');
   }
 
-  // Triggers (diff-guarded with delete)
+  // Triggers
   const trigSig = st.triggers.map(t => `${t.name}|${t.pattern}|${t.enabled}|${t.hit_count}|${t.reply}`).join(';');
   if (trigSig !== lastTrigsSig) {
     lastTrigsSig = trigSig;
-    const tList = document.getElementById('trigList');
-    tList.innerHTML = st.triggers.map((t, idx) => `
+    document.getElementById('trigList').innerHTML = st.triggers.map((t, idx) => `
       <div class="trig-row">
         <div class="trig-top">
-          <strong style="font-size:11.5px;color:${t.enabled ? 'var(--fg)' : 'var(--dim)'}">${escHtml(t.name)}</strong>
+          <strong style="font-size:11.5px;color:${t.enabled ? 'var(--fg)' : 'var(--muted)'}">${escHtml(t.name)}</strong>
           <div style="display:flex;gap:4px;align-items:center;">
             <span class="trig-hits">${t.hit_count}</span>
             <button style="padding:1px 6px;font-size:10.5px;" class="${t.enabled ? 'ok' : ''}" onclick="toggleTrigger(${idx})">${t.enabled ? 'ON' : 'OFF'}</button>
-            <button class="subtle" style="font-size:11px;" title="Delete rule" onclick="deleteTrigger(${idx})">×</button>
+            <button class="ghost" style="padding:1px 5px;font-size:11px;" title="Delete rule" onclick="deleteTrigger(${idx})">×</button>
           </div>
         </div>
         <div class="trig-pat">/${escHtml(t.pattern)}/${t.reply ? ' → ' + escHtml(JSON.stringify(t.reply)) : ''}</div>
@@ -918,22 +982,31 @@ function syncControls(st, forceLinkSync) {
     luaInitialized = true;
   }
 
-  // Oscilloscope auto-compact when idle
-  const panel = document.getElementById('plotterPanel');
-  const hasSeries = st.plotter && st.plotter.series && st.plotter.series.length > 0;
-  if (hasSeries) {
-    panel.classList.remove('compact');
-    panel.style.height = scopeHeight + 'px';
-  } else {
-    panel.classList.add('compact');
-  }
+  // Oscilloscope visibility (calmly hidden when idle unless user toggles it on)
+  const nSeries = (st.plotter && st.plotter.series) ? st.plotter.series.length : 0;
+  const scopeOpen = isScopeShown(st);
+  document.getElementById('mainCol').className = 'main-col' + (scopeOpen ? ' scope-open' : '');
+  document.getElementById('plotterPanel').style.height = scopeHeight + 'px';
+  document.getElementById('btnPlotToggle').className = 'ghost' + (scopeOpen ? ' active' : '');
+  const pBadge = document.getElementById('plotBadge');
+  pBadge.style.display = nSeries > 0 ? '' : 'none';
+  pBadge.textContent = String(nSeries);
 
   document.getElementById('btnPlotPause').textContent = st.plotter.paused ? 'Resume' : 'Hold';
-  document.getElementById('btnPlotPause').className = st.plotter.paused ? 'warn' : '';
+  document.getElementById('btnPlotPause').className = st.plotter.paused ? 'warn' : 'ghost';
   renderLegend(st.plotter);
 
-  document.getElementById('footerRight').innerHTML =
-    `TX: <strong>${fmtBytes(st.tx_bytes)}</strong> (${fmtBytes(st.tx_bps)}/s) &nbsp;|&nbsp; RX: <strong>${fmtBytes(st.rx_bytes)}</strong> (${fmtBytes(st.rx_bps)}/s) &nbsp;|&nbsp; Err: <strong>${st.error_frames}</strong> &nbsp;|&nbsp; Δ <strong>${st.avg_delta_ms}ms</strong> (max ${st.max_delta_ms}ms)`;
+  // Minimal quiet footer
+  const dBits = { Five:'5', Six:'6', Seven:'7', Eight:'8' }[st.config.data_bits] || '8';
+  const par = { None:'N', Odd:'O', Even:'E' }[st.config.parity] || 'N';
+  const sBits = { One:'1', Two:'2' }[st.config.stop_bits] || '1';
+  const frmExtra = st.frame_mode !== 'Line' ? ` · ${st.frame_mode}` : '';
+  document.getElementById('footerLeft').textContent =
+    `${st.status} · ${st.config.port} · ${st.config.baud_rate} ${dBits}-${par}-${sBits}${frmExtra}`;
+  const errBit = st.error_frames > 0 ? ` · <span style="color:var(--err)">Err ${st.error_frames}</span>` : '';
+  const fRight = document.getElementById('footerRight');
+  fRight.title = `TX ${fmtBytes(st.tx_bps)}/s | RX ${fmtBytes(st.rx_bps)}/s | Δ ${st.avg_delta_ms}ms (max ${st.max_delta_ms}ms)`;
+  fRight.innerHTML = `TX <strong>${fmtBytes(st.tx_bytes)}</strong> · RX <strong>${fmtBytes(st.rx_bytes)}</strong>${errBit}`;
 }
 
 function buildRowHtml(e) {
@@ -941,19 +1014,12 @@ function buildRowHtml(e) {
   const tsHtml = appState.timestamps ? `<span class="log-ts">${fmtTs(e.ts_ms)}</span>` : `<span class="log-ts"></span>`;
   const tagHtml = (e.frame_tag && e.frame_tag !== e.dir.toUpperCase()) ? `<span class="log-tag">[${escHtml(e.frame_tag)}]</span>` : '';
   let body = '';
-  if (vm === 'Hex') {
-    body = `<span style="color:var(--rx)">${escHtml(e.hex || e.text)}</span>`;
-  } else if (vm === 'HexDump') {
-    body = formatHexDump(e.hex, e.text);
-  } else if (vm === 'Escapes') {
-    body = formatEscapesJs(entryBytes(e));
-  } else if (vm === 'Binary') {
-    body = `<span style="color:var(--rx)">${entryBytes(e).map(b => b.toString(2).padStart(8,'0')).join(' ')}</span>`;
-  } else if (vm === 'Decimal') {
-    body = `<span style="color:var(--rx)">${entryBytes(e).map(b => String(b).padStart(3,'0')).join(' ')}</span>`;
-  } else {
-    body = renderAnsi(e.text);
-  }
+  if (vm === 'Hex') body = `<span style="color:var(--rx)">${escHtml(e.hex || e.text)}</span>`;
+  else if (vm === 'HexDump') body = formatHexDump(e.hex, e.text);
+  else if (vm === 'Escapes') body = formatEscapesJs(entryBytes(e));
+  else if (vm === 'Binary') body = `<span style="color:var(--rx)">${entryBytes(e).map(b => b.toString(2).padStart(8,'0')).join(' ')}</span>`;
+  else if (vm === 'Decimal') body = `<span style="color:var(--rx)">${entryBytes(e).map(b => String(b).padStart(3,'0')).join(' ')}</span>`;
+  else body = renderAnsi(e.text);
   const hl = e.highlight ? ` hl-${e.highlight}` : '';
   const sel = selectedSeq === e.seq ? ' selected' : '';
   return `<div class="log-row${hl}${sel}" data-seq="${e.seq}" onclick="inspectEntry(${e.seq})">${tsHtml}<span class="log-dir dir-${e.dir}">${e.dir.toUpperCase()}</span><span class="log-body">${tagHtml}${body}</span></div>`;
@@ -965,7 +1031,7 @@ function renderTerminal(fullRebuild, newEntries) {
   const nearBottom = (term.scrollHeight - term.scrollTop - term.clientHeight) < 42;
 
   if (allEntries.length === 0) {
-    term.innerHTML = `<div class="term-empty">No serial traffic yet.<br/>Select a physical UART (e.g. <code>/dev/ttyACM0</code>), <code>tcp://host:port</code>, or a virtual <code>sim://</code> lab device and click <strong>Connect</strong>.</div>`;
+    term.innerHTML = `<div class="term-empty">Select a port above and click <strong>Connect</strong> to begin.<br/>Press <code>Ctrl+B</code> anytime for Profiles, Pins, Macros, Triggers, Lua, and XMODEM.</div>`;
     return;
   }
 
@@ -973,9 +1039,7 @@ function renderTerminal(fullRebuild, newEntries) {
     term.innerHTML = allEntries.map(buildRowHtml).join('');
   } else if (newEntries.length > 0) {
     term.insertAdjacentHTML('beforeend', newEntries.map(buildRowHtml).join(''));
-    while (term.children.length > 520) {
-      term.removeChild(term.firstElementChild);
-    }
+    while (term.children.length > 520) term.removeChild(term.firstElementChild);
   }
 
   if (appState.auto_scroll && (fullRebuild || nearBottom)) {
@@ -993,8 +1057,7 @@ async function inspectEntry(seq) {
   if (nextEl) nextEl.classList.add('selected');
 
   const res = await postJson('/api/inspect', { hex: e.hex || '', text: e.text || '' });
-  const bar = document.getElementById('inspectorBar');
-  bar.className = 'inspector-bar open';
+  document.getElementById('inspectorBar').className = 'inspector-bar open';
   const ints = [];
   if (res.u16_le !== null && res.u16_le !== undefined) ints.push(`u16LE:<b>${res.u16_le}</b> u16BE:<b>${res.u16_be}</b>`);
   if (res.u32_le !== null && res.u32_le !== undefined) ints.push(`u32LE:<b>${res.u32_le}</b>`);
@@ -1022,7 +1085,7 @@ function renderLegend(plotter) {
   if (!plotter || !plotter.series || plotter.series.length === 0) {
     if (lastLegendSig !== 'empty') {
       lastLegendSig = 'empty';
-      wrap.innerHTML = `<span style="color:var(--dim);font-size:11px;">Oscilloscope · idle — auto-plots <code>key:val</code>, <code>key=val</code>, <code>&gt;key:val</code>, JSON &amp; CSV</span>`;
+      wrap.innerHTML = `<span style="color:var(--muted);font-size:11.5px;">Waiting for numeric telemetry (<code>key:val</code>, <code>key=val</code>, JSON, CSV)…</span>`;
     }
     return;
   }
@@ -1031,18 +1094,15 @@ function renderLegend(plotter) {
   lastLegendSig = sig;
   wrap.innerHTML = plotter.series.map((s, idx) => {
     const color = PALETTE[idx % PALETTE.length];
-    return `<span class="ch-pill ${s.visible ? '' : 'off'}" onclick="togglePlotChannel(${idx})"><span class="ch-dot" style="background:${color}"></span>${escHtml(s.name)}: <strong>${s.last_val.toFixed(2)}</strong> <span style="color:var(--dim)">(${s.min_val.toFixed(1)}..${s.max_val.toFixed(1)})</span></span>`;
+    return `<span class="ch-pill ${s.visible ? '' : 'off'}" onclick="togglePlotChannel(${idx})"><span class="ch-dot" style="background:${color}"></span>${escHtml(s.name)}: <strong>${s.last_val.toFixed(2)}</strong> <span style="color:var(--muted)">(${s.min_val.toFixed(1)}..${s.max_val.toFixed(1)})</span></span>`;
   }).join('');
 }
 
-function togglePlotChannel(idx) {
-  postJson('/api/plotter/toggle', { index: idx }).then(() => pollNow(false));
-}
+function togglePlotChannel(idx) { postJson('/api/plotter/toggle', { index: idx }).then(() => pollNow(false)); }
 
 function drawScope() {
   const canvas = document.getElementById('scope');
-  const panel = document.getElementById('plotterPanel');
-  if (!canvas || !plotVisible || panel.classList.contains('compact')) return;
+  if (!canvas || !isScopeShown(appState)) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 4 || rect.height < 4) return;
   const dpr = window.devicePixelRatio || 1;
@@ -1056,7 +1116,7 @@ function drawScope() {
   ctx.clearRect(0, 0, w, h);
 
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.10)';
+  ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.07)' : 'rgba(148,163,184,0.09)';
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(0, (h/4)*i); ctx.lineTo(w, (h/4)*i); ctx.stroke(); }
   for (let i = 1; i < 8; i++) { ctx.beginPath(); ctx.moveTo((w/8)*i, 0); ctx.lineTo((w/8)*i, h); ctx.stroke(); }
@@ -1076,7 +1136,7 @@ function drawScope() {
   lo -= pad; hi += pad;
   const span = hi - lo;
 
-  ctx.fillStyle = isLight ? '#475569' : '#7f8ea3';
+  ctx.fillStyle = isLight ? '#64748b' : '#7f8ea3';
   ctx.font = '11px monospace';
   if (plotNormalized && series.length > 1) {
     ctx.fillText('100%', 6, 13); ctx.fillText(' 50%', 6, h/2 - 3); ctx.fillText('  0%', 6, h - 5);
@@ -1096,8 +1156,8 @@ function drawScope() {
       sLo = cLo - cPad; sSpan = (cHi + cPad) - sLo;
     }
     ctx.save();
-    ctx.strokeStyle = color; ctx.lineWidth = 2.2; ctx.lineJoin = 'round';
-    ctx.shadowColor = color; ctx.shadowBlur = isLight ? 0 : 6;
+    ctx.strokeStyle = color; ctx.lineWidth = 2.1; ctx.lineJoin = 'round';
+    ctx.shadowColor = color; ctx.shadowBlur = isLight ? 0 : 5;
     ctx.beginPath();
     for (let i = 0; i < s.values.length; i++) {
       const x = leftPad + (i / Math.max(1, maxN - 1)) * plotW;
@@ -1109,7 +1169,7 @@ function drawScope() {
   });
 
   if (hoverX !== null && hoverX >= leftPad && hoverX <= w - rightPad) {
-    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.3)' : 'rgba(255,255,255,0.28)';
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.28)' : 'rgba(255,255,255,0.26)';
     ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(hoverX, 0); ctx.lineTo(hoverX, h); ctx.stroke(); ctx.setLineDash([]);
     const idx = Math.round(((hoverX - leftPad) / plotW) * Math.max(0, maxN - 1));
     const parts = [];
@@ -1118,16 +1178,12 @@ function drawScope() {
   }
 }
 
-// Drag-resize splitter for Oscilloscope
 (function setupSplitter() {
   const splitter = document.getElementById('scopeSplitter');
-  let dragging = false, startY = 0, startH = 220;
+  let dragging = false, startY = 0, startH = 215;
   splitter.addEventListener('mousedown', e => {
-    const panel = document.getElementById('plotterPanel');
-    if (panel.classList.contains('compact')) return;
-    dragging = true; startY = e.clientY; startH = panel.getBoundingClientRect().height;
-    splitter.classList.add('dragging');
-    e.preventDefault();
+    dragging = true; startY = e.clientY; startH = document.getElementById('plotterPanel').getBoundingClientRect().height;
+    splitter.classList.add('dragging'); e.preventDefault();
   });
   window.addEventListener('mousemove', e => {
     if (!dragging) return;
@@ -1135,9 +1191,7 @@ function drawScope() {
     document.getElementById('plotterPanel').style.height = scopeHeight + 'px';
     drawScope();
   });
-  window.addEventListener('mouseup', () => {
-    if (dragging) { dragging = false; splitter.classList.remove('dragging'); }
-  });
+  window.addEventListener('mouseup', () => { if (dragging) { dragging = false; splitter.classList.remove('dragging'); } });
 })();
 
 document.getElementById('scope').addEventListener('mousemove', e => { hoverX = e.clientX - e.target.getBoundingClientRect().left; drawScope(); });
@@ -1152,6 +1206,7 @@ async function pollNow(fullReset) {
     if (tabChanged) {
       lastTab = st.active_tab;
       linkDirty = false;
+      plotUserOverride = null;
       closeInspector();
     }
     const renderKey = `${st.active_tab}|${st.view_mode}|${st.timestamps}|${st.filter_query}|${st.filter_regex}`;
@@ -1167,11 +1222,7 @@ async function pollNow(fullReset) {
     } else if (st.entries.length > 0) {
       const added = [];
       for (const e of st.entries) {
-        if (e.seq > lastSeq) {
-          allEntries.push(e);
-          added.push(e);
-          lastSeq = e.seq;
-        }
+        if (e.seq > lastSeq) { allEntries.push(e); added.push(e); lastSeq = e.seq; }
       }
       if (allEntries.length > 600) allEntries = allEntries.slice(-500);
       renderTerminal(false, added);
@@ -1183,7 +1234,7 @@ async function pollNow(fullReset) {
 function updatePortMeta() {
   if (!appState) return;
   const customP = document.getElementById('customPort').value.trim();
-  const val = customP || document.getElementById('selPort').value;
+  const val = customP || document.getElementById('hdrPort').value;
   const found = appState.ports.find(p => p.path === val);
   if (found) {
     const bits = [found.manufacturer, found.product, found.vid_pid ? `[${found.vid_pid}]` : '', found.serial_number ? `SN:${found.serial_number}` : '', found.by_id ? found.by_id.split('/').pop() : ''].filter(Boolean);
@@ -1193,15 +1244,23 @@ function updatePortMeta() {
   }
 }
 
-function onPortDropdownChange() {
+function onHeaderPortChange() {
   document.getElementById('customPort').value = '';
-  markLinkDirty();
   updatePortMeta();
+  if (appState && (appState.status === 'Connected' || appState.status === 'Reconnecting')) {
+    connectWithCurrentForm();
+  } else {
+    markLinkDirty();
+  }
 }
 
-function onBaudSelectChange() {
+function onHeaderBaudChange() {
   document.getElementById('customBaud').value = '';
-  markLinkDirty();
+  if (appState && (appState.status === 'Connected' || appState.status === 'Reconnecting')) {
+    connectWithCurrentForm();
+  } else {
+    markLinkDirty();
+  }
 }
 
 async function selectTab(index) { await postJson('/api/tabs', { action: 'select', index }); await pollNow(true); }
@@ -1222,9 +1281,9 @@ async function applySelectedProfile() {
 function gatherSerialConfig() {
   const customP = document.getElementById('customPort').value.trim();
   const customB = parseInt(document.getElementById('customBaud').value, 10);
-  const baud = (!isNaN(customB) && customB > 0) ? customB : parseInt(document.getElementById('selBaud').value, 10);
+  const baud = (!isNaN(customB) && customB > 0) ? customB : parseInt(document.getElementById('hdrBaud').value, 10);
   return {
-    port: customP || document.getElementById('selPort').value,
+    port: customP || document.getElementById('hdrPort').value,
     baud_rate: baud,
     data_bits: document.getElementById('selData').value,
     parity: document.getElementById('selParity').value,
@@ -1238,11 +1297,8 @@ async function connectWithCurrentForm() {
   const res = await postJson('/api/connect', cfg);
   linkDirty = false;
   await pollNow(true);
-  if (!res.ok) {
-    showToast(appState && appState.last_error ? `Connect failed: ${appState.last_error}` : `Connect failed: ${cfg.port}`, true);
-  } else {
-    showToast(`Connected to ${cfg.port} @ ${cfg.baud_rate}`);
-  }
+  if (!res.ok) showToast(appState && appState.last_error ? `Connect failed: ${appState.last_error}` : `Connect failed: ${cfg.port}`, true);
+  else showToast(`Connected to ${cfg.port} @ ${cfg.baud_rate}`);
 }
 
 async function toggleConnect() {
@@ -1257,15 +1313,13 @@ async function toggleConnect() {
   }
 }
 
-async function applyAndReconnect() {
-  await connectWithCurrentForm();
-}
+async function applyAndReconnect() { await connectWithCurrentForm(); }
 
 async function refreshPorts() {
   await postJson('/api/ports/refresh', {});
   lastPortsSig = '';
   await pollNow(false);
-  showToast(`Discovered ${appState ? appState.ports.length : 0} ports`);
+  showToast(`Found ${appState ? appState.ports.length : 0} ports`);
 }
 
 async function cycleTxMode() {
@@ -1290,7 +1344,7 @@ async function sendTx() {
     checksum: document.getElementById('selChecksum').value
   });
   if (res.ok) inp.value = '';
-  else showToast('Send failed — check connection or hex/mixed syntax', true);
+  else showToast('Send failed — check connection or syntax', true);
   await pollNow(false);
 }
 
@@ -1303,7 +1357,6 @@ function onTxKey(e) {
   }
 }
 
-function toggleMacroForm() { document.getElementById('macroAddForm').classList.toggle('open'); }
 async function addMacro() {
   const name = document.getElementById('macName').value.trim();
   const payload = document.getElementById('macPayload').value;
@@ -1311,7 +1364,6 @@ async function addMacro() {
   await postJson('/api/macros', { action: 'add', name, payload, is_hex: document.getElementById('macHex').checked, line_ending: document.getElementById('macHex').checked ? 'None' : 'Lf' });
   document.getElementById('macName').value = '';
   document.getElementById('macPayload').value = '';
-  document.getElementById('macroAddForm').classList.remove('open');
   await pollNow(false);
   showToast(`Added macro "${name}"`);
 }
@@ -1331,24 +1383,22 @@ async function toggleSetting(key) { if (!appState) return; const body = {}; body
 async function toggleRegex() { if (!appState) return; await postJson('/api/settings', { filter_regex: !appState.filter_regex }); await pollNow(true); }
 function onFilterInput() { clearTimeout(filterDebounce); filterDebounce = setTimeout(async () => { await postJson('/api/settings', { filter_query: document.getElementById('filterInput').value }); await pollNow(true); }, 120); }
 async function togglePlotPause() { if (!appState) return; await postJson('/api/plotter/toggle', { paused: !appState.plotter.paused }); await pollNow(false); }
-function toggleNorm() { plotNormalized = !plotNormalized; const b = document.getElementById('btnNorm'); b.textContent = plotNormalized ? 'Norm' : 'Raw'; b.className = plotNormalized ? 'active' : ''; drawScope(); }
-function togglePlotPanel() { plotVisible = !plotVisible; document.getElementById('mainCol').className = 'main-col' + (plotVisible ? '' : ' plot-hidden'); document.getElementById('btnPlotToggle').className = plotVisible ? 'active' : ''; if (plotVisible) drawScope(); }
+function toggleNorm() { plotNormalized = !plotNormalized; const b = document.getElementById('btnNorm'); b.textContent = plotNormalized ? 'Norm' : 'Raw'; b.className = 'ghost' + (plotNormalized ? ' active' : ''); drawScope(); }
+function togglePlotPanel() {
+  plotUserOverride = !isScopeShown(appState);
+  syncControls(appState, false);
+  drawScope();
+}
 
 function exportPlotCsv() {
   if (!appState || !appState.plotter || !appState.plotter.series.length) { showToast('No telemetry samples to export', true); return; }
   const ss = appState.plotter.series;
   const maxLen = Math.max(...ss.map(s => s.values.length));
   const rows = ['sample,' + ss.map(s => s.name).join(',')];
-  for (let i = 0; i < maxLen; i++) {
-    rows.push(i + ',' + ss.map(s => (i < s.values.length ? s.values[i] : '')).join(','));
-  }
+  for (let i = 0; i < maxLen; i++) rows.push(i + ',' + ss.map(s => (i < s.values.length ? s.values[i] : '')).join(','));
   const blob = new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'bloodline_plotter.csv';
-  a.click();
-  URL.revokeObjectURL(a.href);
-  showToast(`Exported ${maxLen} samples (${ss.length} channels)`);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'bloodline_plotter.csv'; a.click(); URL.revokeObjectURL(a.href);
+  showToast(`Exported ${maxLen} samples`);
 }
 
 async function toggleTrigger(index) { await postJson('/api/triggers', { action: 'toggle', index }); await pollNow(false); }
@@ -1356,19 +1406,9 @@ async function deleteTrigger(index) { await postJson('/api/triggers', { action: 
 async function addTrigger() {
   const pattern = document.getElementById('trPat').value.trim();
   if (!pattern) { showToast('Enter a pattern for the trigger rule', true); return; }
-  await postJson('/api/triggers', {
-    action: 'add',
-    name: document.getElementById('trName').value.trim() || pattern,
-    pattern,
-    is_regex: true,
-    reply: document.getElementById('trReply').value,
-    highlight: document.getElementById('trHl').value
-  });
-  document.getElementById('trName').value = '';
-  document.getElementById('trPat').value = '';
-  document.getElementById('trReply').value = '';
-  await pollNow(false);
-  showToast('Added trigger rule');
+  await postJson('/api/triggers', { action: 'add', name: document.getElementById('trName').value.trim() || pattern, pattern, is_regex: true, reply: document.getElementById('trReply').value, highlight: document.getElementById('trHl').value });
+  document.getElementById('trName').value = ''; document.getElementById('trPat').value = ''; document.getElementById('trReply').value = '';
+  await pollNow(false); showToast('Added trigger rule');
 }
 
 function loadLuaPreset() {
@@ -1379,29 +1419,23 @@ function loadLuaPreset() {
 
 async function runLuaScript() {
   const out = document.getElementById('luaOut');
-  out.className = 'script-out';
-  out.textContent = 'Running Lua 5.1 script...';
+  out.className = 'script-out'; out.textContent = 'Running Lua 5.1 script…';
   const res = await postJson('/api/script', { code: document.getElementById('luaCode').value });
   out.className = 'script-out' + (res.ok ? '' : ' err');
   const lines = (res.logs || []).slice();
   if (res.error) lines.push('ERROR: ' + res.error);
-  out.textContent = lines.join('\n') || (res.ok ? 'OK (no output)' : 'Failed');
+  out.textContent = lines.join('\n') || (res.ok ? 'OK' : 'Failed');
   showToast(res.ok ? 'Lua script finished' : 'Lua script error', !res.ok);
   await pollNow(false);
 }
 
 async function runXmodem() {
   const out = document.getElementById('xmOut');
-  out.className = 'script-out';
-  out.textContent = 'Negotiating XMODEM-CRC handshake...';
-  const res = await postJson('/api/xmodem', {
-    payload: document.getElementById('xmPayload').value,
-    is_hex: document.getElementById('xmHex').checked,
-    use_1k: document.getElementById('xmMode').value === '1024'
-  });
+  out.className = 'script-out'; out.textContent = 'Negotiating XMODEM-CRC…';
+  const res = await postJson('/api/xmodem', { payload: document.getElementById('xmPayload').value, is_hex: document.getElementById('xmHex').checked, use_1k: document.getElementById('xmMode').value === '1024' });
   out.className = 'script-out' + (res.ok ? '' : ' err');
   out.textContent = `${res.message}\nBlocks: ${res.blocks_sent} | Bytes: ${res.bytes_sent} | Retries: ${res.retries}`;
-  showToast(res.ok ? 'XMODEM transfer complete' : 'XMODEM transfer failed', !res.ok);
+  showToast(res.ok ? 'XMODEM transfer complete' : 'XMODEM failed', !res.ok);
   await pollNow(false);
 }
 
@@ -1418,40 +1452,34 @@ function toggleAutoSend() {
 }
 
 async function uploadReplay(ev) {
-  const file = ev.target.files[0];
-  if (!file) return;
-  const text = await file.text();
-  const res = await postJson('/api/replay', { jsonl: text });
-  ev.target.value = '';
-  await pollNow(true);
+  const file = ev.target.files[0]; if (!file) return;
+  const res = await postJson('/api/replay', { jsonl: await file.text() });
+  ev.target.value = ''; await pollNow(true);
   showToast(`Replayed ${res.replayed || 0} entries`);
 }
 
 function copyLog() {
-  const text = allEntries.map(e => `[${fmtTs(e.ts_ms)}] [${e.dir}] ${e.text}`).join('\n');
-  navigator.clipboard?.writeText(text);
-  showToast(`Copied ${allEntries.length} lines to clipboard`);
+  navigator.clipboard?.writeText(allEntries.map(e => `[${fmtTs(e.ts_ms)}] [${e.dir}] ${e.text}`).join('\n'));
+  showToast(`Copied ${allEntries.length} lines`);
 }
 function downloadExport(fmt) { window.location.href = '/api/export?format=' + encodeURIComponent(fmt); }
 
-// Keyboard shortcuts
 window.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault(); clearTarget('log'); showToast('Cleared terminal log');
-  } else if ((e.ctrlKey || e.metaKey) && e.key === '/') {
-    e.preventDefault(); document.getElementById('filterInput').focus();
-  } else if (e.key === 'Escape') {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleDrawer(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); clearTarget('log'); showToast('Cleared log'); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); document.getElementById('filterInput').focus(); }
+  else if (e.key === 'Escape') {
+    closeMoreMenu();
     if (document.activeElement === document.getElementById('filterInput')) document.getElementById('filterInput').blur();
     else closeInspector();
   }
 });
 
 const initParams = new URLSearchParams(window.location.search);
-if (initParams.get('side')) switchSide(initParams.get('side'));
+if (initParams.get('side')) { toggleDrawer(true); switchSide(initParams.get('side')); }
+if (initParams.get('tools') === '1') toggleDrawer(true);
 pollNow(true).then(() => {
-  if (initParams.get('inspect') === 'last' && allEntries.length) {
-    inspectEntry(allEntries[allEntries.length - 1].seq);
-  }
+  if (initParams.get('inspect') === 'last' && allEntries.length) inspectEntry(allEntries[allEntries.length - 1].seq);
   if (initParams.get('preset')) {
     const idx = parseInt(initParams.get('preset'), 10);
     if (!isNaN(idx) && appState && appState.script_presets && appState.script_presets[idx]) {

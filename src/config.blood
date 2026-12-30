@@ -12,7 +12,7 @@ pub struct AppConfig {
     pub auto_scroll: bool = true
     pub auto_reconnect: bool = true
     pub show_plotter: bool = true
-    pub show_sidebar: bool = true
+    pub show_sidebar: bool = false
     pub max_log_entries: u64 = 2000
     pub macros: Vec<MacroDef>
     pub triggers: Vec<TriggerRule>

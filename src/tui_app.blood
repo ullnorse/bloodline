@@ -649,28 +649,24 @@ priv fn draw_header_bar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) 
         justify: .SpaceBetween,
     }) { mut v =>
         v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
-            let max_port_w: u64 = if st.cols >= 124 { 26 } else if st.cols >= 104 { 18 } else { 14 }
+            let max_port_w: u64 = if st.cols >= 120 { 32 } else if st.cols >= 96 { 22 } else { 14 }
             let port_disp = truncate_str(st.session.cfg.serial.port, max_port_w)
             v.text(" BLOODLINE ", .{ foreground: pal.bg, background: pal.brand, bold: true })
             v.text(status_dot, .{ foreground: status_color, bold: true })
             v.text("·", .{ foreground: pal.border })
             v.text(port_disp, .{ foreground: pal.fg, bold: true })
-            if st.cols >= 108 {
+            if st.cols >= 96 {
                 let link_meta = "${st.session.cfg.serial.baud_rate} ${st.session.cfg.serial.framing_code()}"
                 v.text("·", .{ foreground: pal.border })
                 v.text(link_meta, .{ foreground: pal.dim })
-                v.text("[${st.session.cfg.frame_mode.label()}]", .{ foreground: pal.sys, bold: true })
+                if !(st.session.cfg.frame_mode is .Line) {
+                    v.text("[${st.session.cfg.frame_mode.label()}]", .{ foreground: pal.sys, bold: true })
+                }
             }
         }
         v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
             chip_btn(mut v, "hdr_conn", conn_label, .ToggleConnect, pal.fg, if st.session.status is .Connected { pal.err } else { pal.ok }, true)
-            if st.cols >= 108 {
-                chip_btn(mut v, "hdr_plot", "Plot[F2]", .TogglePlotter, if st.session.cfg.show_plotter { pal.bg } else { pal.fg }, if st.session.cfg.show_plotter { pal.ch1 } else { pal.panel_alt }, false)
-            }
-            chip_btn(mut v, "hdr_view", "${st.session.cfg.view_mode.label()}[F4]", .CycleView, pal.fg, pal.panel_alt, false)
-            if st.cols >= 108 {
-                chip_btn(mut v, "hdr_theme", "${st.session.cfg.theme.label()}[F6]", .ToggleTheme, pal.fg, pal.panel_alt, false)
-            }
+            chip_btn(mut v, "hdr_tools", "Tools[F3]", .ToggleSidebar, if st.session.cfg.show_sidebar { pal.bg } else { pal.fg }, if st.session.cfg.show_sidebar { pal.ch1 } else { pal.panel_alt }, false)
             chip_btn(mut v, "hdr_help", "?[F1]", .ToggleHelp, pal.fg, pal.panel_alt, false)
         }
     }
@@ -691,7 +687,7 @@ priv fn draw_main_split(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) 
                 draw_filter_bar(st, pal, mut v)
             }
             draw_log_pane(st, pal, mut v)
-            if st.session.cfg.show_plotter {
+            if st.session.cfg.show_plotter && !st.session.plotter.series.is_empty() {
                 draw_plotter_pane(st, pal, mut v)
             }
         }
@@ -743,8 +739,9 @@ priv fn draw_log_pane(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) {
         }
     }
 
+    let plot_active = st.session.cfg.show_plotter && !st.session.plotter.series.is_empty()
     let plot_rows: u64 = if st.rows < 28 { 3 } else { 6 }
-    let plot_h: u16 = if st.session.cfg.show_plotter { (plot_rows + 5).to_u16() } else { 0 }
+    let plot_h: u16 = if plot_active { (plot_rows + 5).to_u16() } else { 0 }
     let flt_h: u16 = if st.show_filter_bar { 1 } else { 0 }
     let reserved: u16 = 3 + 3 + 1 + plot_h + flt_h + 4
     let visible_lines: u64 = if st.rows > reserved { (st.rows - reserved).to_u64() } else { 1 }
@@ -985,7 +982,9 @@ priv fn draw_tx_bar(mut st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) 
             placeholder_color: pal.dim,
             width: .Fill,
         })
-        chip_btn(mut v, "tx_crc", st.session.tx_checksum.label(), .CycleTxChecksum, if st.session.tx_checksum is .None { pal.dim } else { pal.ok }, pal.panel_alt, !(st.session.tx_checksum is .None))
+        if !(st.session.tx_checksum is .None) {
+            chip_btn(mut v, "tx_crc", st.session.tx_checksum.label(), .CycleTxChecksum, pal.ok, pal.panel_alt, true)
+        }
         chip_btn(mut v, "tx_le", st.session.cfg.line_ending.label(), .CycleLineEnd, pal.fg, pal.panel_alt, false)
         chip_btn(mut v, "tx_send", "Send", .SendNow, pal.bg, pal.brand, true)
     }
@@ -1003,10 +1002,10 @@ priv fn draw_footer_bar(st: TuiState, pal: TuiPalette, mut v: tui.View<TuiMsg>) 
             st.toast.clone()
         } else if !st.session.last_error.is_empty() {
             "ERR: ${st.session.last_error}"
-        } else if st.cols >= 120 {
-            "F1 Help · F2 Plot · F3 Side · F4 View · F5 Conn · F6 Theme · F9 Rst · ^F Flt · ^Q Quit"
+        } else if st.cols >= 112 {
+            "F1 Help · F2 Plot · F3 Tools · F4 View · F5 Conn · F6 Theme · F9 Rst · ^F Flt · ^Q Quit"
         } else {
-            "F1 Help · F2 Plot · F4 View · F5 Conn · ^F Flt · ^Q Quit"
+            "F1 Help · F3 Tools · F4 View · F5 Conn · ^F Flt · ^Q Quit"
         }
         v.text_untrusted(msg, .{ foreground: if !st.session.last_error.is_empty() { pal.err } else { pal.dim } })
         v.text("TX ${format_bytes_compact(st.session.tx_bytes)} (${format_bytes_compact(st.session.tx_bps)}/s) · RX ${format_bytes_compact(st.session.rx_bytes)} (${format_bytes_compact(st.session.rx_bps)}/s)", .{
